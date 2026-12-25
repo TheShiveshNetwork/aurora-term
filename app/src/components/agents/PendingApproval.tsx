@@ -7,7 +7,7 @@ export function PendingApproval({ sessionId, className }: { sessionId: string; c
   const session = useAgentStore((state) => state.sessions[sessionId]);
   if (session?.status !== "paused") return null;
 
-  const { pendingToolCall, queue } = session;
+  const { pendingToolCall, queue, workspace } = session;
   const command = queue.find((candidate) => candidate.status === "requires_action");
   const actions = {
     className,
@@ -32,6 +32,12 @@ export function PendingApproval({ sessionId, className }: { sessionId: string; c
   }
   if (!pendingToolCall) return null;
   return (
-    <ToolApprovalCard {...actions} kind="file" toolName={pendingToolCall.name} args={pendingToolCall.args} />
+    <ToolApprovalCard
+      {...actions}
+      kind="file"
+      toolName={pendingToolCall.name}
+      args={pendingToolCall.args}
+      workspace={workspace}
+    />
   );
 }

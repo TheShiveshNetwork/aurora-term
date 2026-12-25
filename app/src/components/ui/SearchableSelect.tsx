@@ -1,5 +1,5 @@
 import { ChevronDown, Search } from "lucide-react";
-import { useRef, useState } from "react";
+import { type KeyboardEvent, useRef, useState } from "react";
 import { useDismiss } from "../../hooks/useDismiss";
 import { DROPDOWN_CLASS, filterOptions, type Option, OptionList } from "./OptionList";
 
@@ -25,8 +25,29 @@ export function SearchableSelect<Id extends string>(props: SearchableSelectProps
   };
   useDismiss(ref, isOpen, close);
 
+  const shown = filterOptions(options, search);
+  const choose = (id: Id) => {
+    onChange(id);
+    close();
+  };
+
+  // Without `stopPropagation`, these keys would also close or confirm the dialog around it.
+  const closeOnEscape = (event: KeyboardEvent) => {
+    if (!isOpen || event.key !== "Escape") return;
+    event.stopPropagation();
+    close();
+  };
+  const chooseOnEnter = (event: KeyboardEvent) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const [first] = shown;
+    if (!search.trim()) close();
+    else if (first) choose(first.id);
+  };
+
   return (
-    <div ref={ref} className={`relative ${className}`}>
+    <div ref={ref} onKeyDown={closeOnEscape} className={`relative ${className}`}>
       <button
         type="button"
         onClick={isOpen ? close : () => setIsOpen(true)}
@@ -51,17 +72,15 @@ export function SearchableSelect<Id extends string>(props: SearchableSelectProps
               type="text"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={chooseOnEnter}
               placeholder="Search…"
               className="w-full bg-background border border-outline rounded-[6px] pl-6 pr-2 py-1 text-[11px] font-code-base text-on-background outline-none placeholder:text-on-surface/25"
             />
           </div>
           <OptionList
-            options={filterOptions(options, search)}
+            options={shown}
             selected={value}
-            onSelect={(id) => {
-              onChange(id);
-              close();
-            }}
+            onSelect={choose}
           />
         </div>
       )}

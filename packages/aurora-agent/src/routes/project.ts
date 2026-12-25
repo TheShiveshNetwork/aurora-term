@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { formatFileContexts, formatSelection, readFileContext } from '../project/file-context';
 import { listMcpServers } from '../project/mcp-servers';
 import { listSkills } from '../project/skills';
-import { getWorkspaceRoot, setWorkspaceRoot } from '../project/workspace';
+import { getWorkspaceRoot } from '../project/workspace';
 
 const MAX_PREVIEW_CHARS = 20_000;
 
@@ -40,13 +40,5 @@ export function registerProjectRoutes(server: FastifyInstance) {
   server.get('/api/mcp', async (request) => {
     const servers = await listMcpServers(folderSchema.parse(request.query).cwd ?? getWorkspaceRoot());
     return { status: 'ok', ...servers, total: countAll(servers) };
-  });
-
-  server.get('/api/workspace', async () => ({ workspaceRoot: getWorkspaceRoot(), processCwd: process.cwd() }));
-
-  server.post('/api/workspace', async (request, reply) => {
-    const { cwd } = z.object({ cwd: z.string() }).parse(request.body);
-    if (!setWorkspaceRoot(cwd)) return reply.code(400).send({ status: 'error', message: 'cwd must be absolute' });
-    return { status: 'ok' };
   });
 }

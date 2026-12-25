@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { RE2JS } from 're2js';
 import { z } from 'zod';
 import { defineTool } from './define-tool';
 import { readTextFile, resolveDirectory, walkFiles } from './files';
@@ -13,16 +14,17 @@ interface Match {
   text: string;
 }
 
-async function findMatches(root: string, pattern: RegExp, include: RegExp | null) {
+async function findMatches(root: string, pattern: RE2JS, include: RE2JS | null) {
   const matches: Match[] = [];
   for await (const file of walkFiles(root)) {
     if (include && !include.test(path.posix.basename(file)) && !include.test(file)) continue;
     const content = await readTextFile(path.join(root, file)).catch(() => '');
     if (content.includes('\0')) continue;
-    for (const [index, text] of content.split(/\r?\n/).entries()) {
-      if (!pattern.test(text)) continue;
+    const lines = content.split(/\r?\n/);
+    for (const [index, line] of lines.entries()) {
+      if (!pattern.test(line)) continue;
       if (matches.length === MAX_MATCHES) return { matches, truncated: true };
-      matches.push({ file, line: index + 1, text: text.trim().slice(0, MAX_LINE_CHARS) });
+      matches.push({ file, line: index + 1, text: line.trim().slice(0, MAX_LINE_CHARS) });
     }
   }
   return { matches, truncated: false };
@@ -45,6 +47,7 @@ export const grepSearchTool = defineTool({
   id: 'grep_search',
   description: `Search file contents recursively with a regular expression.
 - Letter case does not matter
+- Lookarounds and backreferences are not supported
 - Searches line by line, and returns file paths and line numbers with the matching lines
 - Filter files with the include parameter (eg. "*.js", "*.{ts,tsx}")
 - Skips dependencies, build output, version control folders, binary and very large files`,
@@ -57,7 +60,8 @@ export const grepSearchTool = defineTool({
     const root = await resolveDirectory(directory);
     const { matches, truncated } = await findMatches(
       root,
-      new RegExp(pattern, 'i'),
+      // Unlike a `RegExp`, it cannot hang on a pattern like `(a+)+$`.
+      RE2JS.compile(RE2JS.translateRegExp(pattern), RE2JS.CASE_INSENSITIVE),
       include ? compileGlob(include) : null,
     );
     return { output: format(matches, truncated) };

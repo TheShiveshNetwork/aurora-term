@@ -31,10 +31,11 @@ export function CommandInputBar({ tab }: { tab: Tab }) {
   });
   const isPrompt = tab.type !== "terminal";
 
-  const submit = (toAgent: boolean) => {
+  const submit = async (toAgent: boolean) => {
     if (bar.isAgentRunning && !SIDE_QUESTION.test(bar.value)) return;
-    void bar.submit(attachments.files, toAgent);
+    const { files } = attachments;
     attachments.clear();
+    if (!(await bar.submit(files, toAgent))) attachments.restore(files);
   };
 
   return (
@@ -67,6 +68,7 @@ export function CommandInputBar({ tab }: { tab: Tab }) {
                 <button
                   type="button"
                   onClick={() => attachments.remove(index)}
+                  aria-label={`Remove ${file.name}`}
                   className="text-white/40 hover:text-white/80 cursor-pointer transition-colors"
                 >
                   <X size={10} />
@@ -83,7 +85,7 @@ export function CommandInputBar({ tab }: { tab: Tab }) {
             onChange={bar.setValue}
             onSubmit={(event: SubmitEvent) => {
               event.preventDefault();
-              submit(false);
+              void submit(false);
             }}
             history={bar.history}
             cwd={bar.cwd}
@@ -115,7 +117,7 @@ export function CommandInputBar({ tab }: { tab: Tab }) {
             )}
             <button
               type="button"
-              onClick={() => (bar.isAgentRunning ? bar.stopAgent() : submit(true))}
+              onClick={() => (bar.isAgentRunning ? bar.stopAgent() : void submit(true))}
               disabled={!bar.isAgentRunning && !bar.value.trim() && attachments.files.length === 0}
               className="flex items-center justify-center w-8 h-8 bg-[#4553d4] rounded-sm cursor-pointer shrink-0 transition-all duration-150 hover:bg-[#5f6df0] disabled:opacity-50 disabled:cursor-not-allowed"
               title={bar.isAgentRunning ? "Stop AI Response" : isPrompt ? "Send Prompt" : "Send to AI"}

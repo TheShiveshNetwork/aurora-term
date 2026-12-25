@@ -7,18 +7,12 @@ import { openFile } from "../../lib/tabs";
 import { type AgentFileChange, DEFAULT_SESSION_STATE, useAgentStore } from "../../stores/useAgentStore";
 import { PanelHeader } from "./PanelHeader";
 
-/** The files that the model names can belong to the project or to the folder of the agent. */
-async function findFile(path: string) {
-  const workspace = await system.agentGetWorkspace().catch(() => null);
-  return resolveExistingAgentPath(path, workspace ? [workspace.processCwd] : []);
-}
-
 /**
  * Deleted means that the file is gone from a folder that still exists.
  * Otherwise the path was probably just resolved against another folder.
  */
 async function isDeleted(path: string): Promise<boolean> {
-  const file = await findFile(path);
+  const file = await resolveExistingAgentPath(path);
   if (file.exists) return false;
   const parent = parentDirectory(file.path);
   return !parent || system.pathExists(parent);
@@ -46,7 +40,7 @@ export function AgentDetails({ sessionId, onClose }: { sessionId: string | null;
   const deleted = useDeletedFiles(filesChanged);
 
   const open = async (path: string) => {
-    openFile((await findFile(path)).path);
+    openFile((await resolveExistingAgentPath(path)).path);
   };
 
   return (

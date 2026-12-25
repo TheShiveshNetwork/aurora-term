@@ -17,6 +17,12 @@ describe('findEnvelope', () => {
     expect(findEnvelope('{"status":"done","message":"m","command":null}')).toEqual({ status: 'completed', message: 'm' });
   });
 
+  it('is fast for a broken answer', () => {
+    const startedAt = Date.now();
+    findEnvelope('{'.repeat(50_000));
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+  });
+
   it('ignores other and incomplete JSON', () => {
     expect(findEnvelope('{"a":1}')).toBeNull();
     expect(findEnvelope('{"status":"completed","message":"')).toBeNull();

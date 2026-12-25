@@ -13,6 +13,8 @@ pub struct StepRequest {
     pub exit_code: Option<i32>,
     pub agent_type: Option<String>,
     pub mode: Option<String>,
+    /// The folder that relative paths belong to.
+    pub workspace: Option<String>,
     pub model: Option<String>,
     pub file_context: Option<String>,
 }
@@ -21,6 +23,8 @@ pub struct StepRequest {
 pub struct ApproveToolRequest {
     pub agent_type: Option<String>,
     pub mode: Option<String>,
+    /// The folder that relative paths belong to.
+    pub workspace: Option<String>,
     pub session_id: String,
     pub model: Option<String>,
     #[serde(rename = "runId")]
@@ -35,6 +39,8 @@ pub struct ApproveToolRequest {
 pub struct DeclineToolRequest {
     pub agent_type: Option<String>,
     pub mode: Option<String>,
+    /// The folder that relative paths belong to.
+    pub workspace: Option<String>,
     pub session_id: String,
     pub model: Option<String>,
     #[serde(rename = "runId")]
@@ -65,6 +71,7 @@ pub struct StepResponse {
 pub struct BtwRequest {
     pub message: String,
     pub model: Option<String>,
+    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -146,13 +153,6 @@ pub struct SessionTitleResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceInfo {
-    pub workspace_root: String,
-    pub process_cwd: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 pub struct TranscribeRequest {
     pub audio_base64: String,
     pub mime_type: Option<String>,
@@ -184,6 +184,7 @@ mod tests {
         let decline = DeclineToolRequest {
             agent_type: None,
             mode: None,
+            workspace: None,
             session_id: String::new(),
             model: None,
             run_id: String::new(),
@@ -198,12 +199,14 @@ mod tests {
             "runId",
             "session_id",
             "toolCallId",
+            "workspace",
         ];
         assert_eq!(field_names(decline), expected.map(String::from).into());
 
         let approve = ApproveToolRequest {
             agent_type: None,
             mode: None,
+            workspace: None,
             session_id: String::new(),
             model: None,
             run_id: String::new(),
@@ -218,6 +221,7 @@ mod tests {
             "runId",
             "session_id",
             "toolCallId",
+            "workspace",
         ];
         assert_eq!(field_names(approve), expected.map(String::from).into());
     }

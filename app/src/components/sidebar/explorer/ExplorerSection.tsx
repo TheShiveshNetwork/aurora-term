@@ -21,7 +21,15 @@ import { useFileTree } from "./useFileTree";
 
 type EntryKind = "file" | "folder";
 
+/** A file that was copied or cut. */
+export interface FileClipboard {
+  path: string;
+  operation: "copy" | "move";
+}
+
 interface ExplorerSectionProps {
+  clipboard: FileClipboard | null;
+  onClipboardChange: (clipboard: FileClipboard | null) => void;
   root: string;
   activeFilePath?: string;
   layout: SectionLayout;
@@ -40,7 +48,7 @@ async function createEntry(folder: string, name: string, kind: EntryKind): Promi
   return path;
 }
 
-export function ExplorerSection({ root, activeFilePath, layout, onOpenFile }: ExplorerSectionProps) {
+export function ExplorerSection({ root, activeFilePath, layout, clipboard, onClipboardChange, onOpenFile }: ExplorerSectionProps) {
   const { listings, expanded, error, isLoading, expand, collapse, collapseAll, reveal, refresh } = useFileTree(root);
   const { transfer, question } = useFileTransfers(refresh);
   const treeRef = useRef<HTMLDivElement>(null);
@@ -52,7 +60,6 @@ export function ExplorerSection({ root, activeFilePath, layout, onOpenFile }: Ex
   const [newEntry, setNewEntry] = useState<{ folder: string; kind: EntryKind } | null>(null);
   const [renamedPath, setRenamedPath] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<FileNode[]>([]);
-  const [clipboard, setClipboard] = useState<{ path: string; operation: "copy" | "move" } | null>(null);
 
   const { draggedPath, dropFolder, startDrag } = useFileDrag({
     root,
@@ -176,7 +183,7 @@ export function ExplorerSection({ root, activeFilePath, layout, onOpenFile }: Ex
       return;
     }
     transfer({ operation: clipboard.operation, sources: [clipboard.path], folder });
-    if (clipboard.operation === "move") setClipboard(null);
+    if (clipboard.operation === "move") onClipboardChange(null);
   };
 
   return (
@@ -281,7 +288,7 @@ export function ExplorerSection({ root, activeFilePath, layout, onOpenFile }: Ex
           onClose={() => setMenu(null)}
           onOpen={() => onOpenFile(menu.node.path)}
           onNewEntry={(kind) => startNewEntry(menu.node.path, kind)}
-          onSetClipboard={(operation) => setClipboard({ path: menu.node.path, operation })}
+          onSetClipboard={(operation) => onClipboardChange({ path: menu.node.path, operation })}
           onPaste={clipboard ? () => paste(menu.node) : undefined}
           onRename={() => setRenamedPath(menu.node.path)}
           onDelete={() => setToDelete(selected)}

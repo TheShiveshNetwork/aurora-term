@@ -21,7 +21,7 @@ type ToolApprovalCardProps = {
   className?: string;
 } & (
   | { kind: "command"; command: string; explanation: string }
-  | { kind: "file"; toolName: string; args: AgentToolArgs }
+  | { kind: "file"; toolName: string; args: AgentToolArgs; workspace: string }
   | { kind: "question"; question: string; onAnswer: (answer: string) => void }
 );
 
@@ -77,7 +77,7 @@ export function ToolApprovalCard(props: ToolApprovalCardProps) {
             <CodeBlock text={props.command} />
           </>
         ) : (
-          <FileChange toolName={props.toolName} args={props.args} />
+          <FileChange toolName={props.toolName} args={props.args} workspace={props.workspace} />
         )}
       </div>
 
@@ -123,8 +123,14 @@ function CodeBlock({ title, text, className = "text-[rgba(180,220,255,0.95)]" }:
   );
 }
 
-function FileChange({ toolName, args }: { toolName: string; args: AgentToolArgs }) {
-  const path = resolveAgentPath(args.path ?? "");
+interface FileChangeProps {
+  toolName: string;
+  args: AgentToolArgs;
+  workspace: string;
+}
+
+function FileChange({ toolName, args, workspace }: FileChangeProps) {
+  const path = resolveAgentPath(args.path ?? "", workspace);
   const [currentContent, setCurrentContent] = useState<string | null>(null);
 
   useEffect(() => {

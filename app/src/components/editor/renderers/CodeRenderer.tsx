@@ -392,12 +392,16 @@ async function runInView(view: EditorView, command: ViewCommand, filePath: strin
     // Without a selection, these work on the whole line.
     case "copy":
     case "cut": {
-      const text = main.empty
-        ? `${view.state.doc.lineAt(main.head).text}\n`
-        : view.state.sliceDoc(main.from, main.to);
+      const { ranges } = view.state.selection;
+      const selected = ranges.filter((range) => !range.empty);
+      const lines = new Set(ranges.map(({ head }) => view.state.doc.lineAt(head).number));
+      const text =
+        selected.length > 0
+          ? selected.map(({ from, to }) => view.state.sliceDoc(from, to)).join("\n")
+          : `${[...lines].map((line) => view.state.doc.line(line).text).join("\n")}\n`;
       await navigator.clipboard.writeText(text);
       if (command === "copy") return;
-      if (main.empty) deleteLine(view);
+      if (selected.length === 0) deleteLine(view);
       else view.dispatch(view.state.replaceSelection(""));
       break;
     }

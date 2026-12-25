@@ -6,6 +6,14 @@ import { useTauriEvent } from "./useTauriEvent";
 
 const SEPARATOR = "\n";
 
+function setMissing(path: string, missing: boolean) {
+  const { tabs, updateTab } = useSessionStore.getState();
+  for (const tab of tabs) {
+    if (tab.type !== "file" || !tab.filePath || (tab.missing ?? false) === missing) continue;
+    if (pathsEqual(tab.filePath, path)) updateTab(tab.id, { missing });
+  }
+}
+
 /** Keeps the file tabs in step with what happens to their files. */
 export function useOpenFiles() {
   // As one string, so that only another set of files restarts the watcher.
@@ -20,12 +28,9 @@ export function useOpenFiles() {
       .catch((error) => console.warn("Failed to watch the open files:", error));
   }, [watched]);
 
-  useTauriEvent<string>("file-deleted", (path) => {
-    const { tabs, updateTab } = useSessionStore.getState();
-    for (const tab of tabs) {
-      if (tab.type === "file" && tab.filePath && pathsEqual(tab.filePath, path)) updateTab(tab.id, { missing: true });
-    }
-  });
+  useTauriEvent<string>("file-deleted", (path) => setMissing(path, true));
+  // It can come back, for example with the next checkout.
+  useTauriEvent<string>("file-content-changed", (path) => setMissing(path, false));
 
   useTauriEvent<{ old_path: string; new_path: string }>("file-renamed", ({ old_path, new_path }) => {
     const { tabs, updateTab } = useSessionStore.getState();

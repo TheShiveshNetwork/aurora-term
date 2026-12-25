@@ -180,6 +180,17 @@ describe('a run', () => {
     expect(readFileSync(path, 'utf8')).toBe('aa');
   });
 
+  it('does not take a refusal for a failed write', async () => {
+    const run = await step('refused', [{ tool: 'write_file', args: { path: join(folder, 'r'), content: 'NEW' } }]);
+    const { message } = await answer('decline', 'refused', run, [done('Fine')], { feedback: 'Do not repeat it' });
+    expect(message).toBe('Fine');
+  });
+
+  it('asks again when the envelope has no answer', async () => {
+    const empty = { text: '{"status":"completed","planning":"I think"}' };
+    expect(await step('empty', [empty, done('Now')])).toMatchObject({ message: 'Now' });
+  });
+
   it('stops, and does not try again', async () => {
     const run = step('stop', Array.from({ length: 20 }, (): Reply => ({ status: 503 })));
     await expect.poll(() => model.requests.length).toBeGreaterThan(0);
@@ -228,7 +239,39 @@ describe('storage', () => {
   });
 });
 
+it('drops the oldest messages when a long history cannot be summarized', async () => {
+  for (let round = 0; round < 8; round++) await step('full', [done(`ROUND ${round} ${'x'.repeat(7000)}`)]);
+  await step('full', [done('x'.repeat(30_000))]);
+  model.replies.push({ text: ' ' });
+  await step('full', [done('Next')]);
+  const { messages } = await auraMemory.recall({ threadId: 'full', perPage: false });
+  expect(messages.length).toBeLessThanOrEqual(12);
+  expect(JSON.stringify(messages)).toContain('ROUND 7');
+});
+
+it('keeps the history when the provider fails', async () => {
+  for (let round = 0; round < 8; round++) await step('broken', [done(`ROUND ${round} ${'x'.repeat(7000)}`)]);
+  await step('broken', [done('x'.repeat(30_000))]);
+  model.replies.push({ status: 401 });
+  await step('broken', [done('Next')]);
+  const { messages } = await auraMemory.recall({ threadId: 'broken', perPage: false });
+  expect(JSON.stringify(messages)).toContain('ROUND 0');
+});
+
 describe('questions', () => {
+  it('knows the rules of the project', async () => {
+    const project = mkdtempSync(join(homedir(), 'rules-'));
+    writeFileSync(join(project, 'AGENT.md'), 'USE TABS');
+    for (const [url, body] of [
+      ['/api/btw', { message: 'Why?' }],
+      ['/api/inline-complete', { context_before: 'let a' }],
+    ] as const) {
+      model.replies.push({ text: 'x' });
+      await call('POST', url, { ...body, workspace: project });
+      expect(JSON.stringify(model.requests.at(-1)?.messages)).toContain('USE TABS');
+    }
+  });
+
   it('answers next to a run, also in prose', async () => {
     model.replies.push({ text: 'Because.' });
     expect(await call('POST', '/api/btw', { message: 'Why?', model: 'mine' })).toEqual({
@@ -259,15 +302,27 @@ describe('questions', () => {
 describe('project', () => {
   it('resolves relative paths against the workspace', async () => {
     writeFileSync(join(folder, 'b.txt'), 'IN THE WORKSPACE');
-    expect(await call('POST', '/api/workspace', { cwd: folder })).toEqual({ status: 'ok' });
-    expect((await call('GET', '/api/workspace')).workspaceRoot).toBe(folder);
-    const { context } = await call('POST', '/api/file/context', { paths: ['b.txt'], cwd: null });
+    const { context } = await call('POST', '/api/file/context', { paths: ['b.txt'], cwd: folder });
     expect(context).toContain('IN THE WORKSPACE');
+    const run = await step('relative', [{ tool: 'read_file', args: { path: 'b.txt' } }], { workspace: folder });
+    await answer('approve', 'relative', run, [done('ok')], { workspace: folder });
+    expect(model.lastMessage()).toContain('IN THE WORKSPACE');
+  });
+
+  it('keeps the projects of two windows apart', async () => {
+    const other = mkdtempSync(join(homedir(), 'other-'));
+    const write = (content: string) => [{ tool: 'write_file', args: { path: 'same.txt', content } }];
+    const mine = await step('mine', write('MINE'), { workspace: folder });
+    const theirs = await step('theirs', write('THEIRS'), { workspace: other });
+    await answer('approve', 'mine', mine, [done('ok')], { workspace: folder });
+    await answer('approve', 'theirs', theirs, [done('ok')], { workspace: other });
+    expect(readFileSync(join(folder, 'same.txt'), 'utf8')).toBe('MINE');
+    expect(readFileSync(join(other, 'same.txt'), 'utf8')).toBe('THEIRS');
   });
 
   it('gives the agents the rules of the project', async () => {
     writeFileSync(join(folder, 'AGENT.md'), 'ALWAYS USE TABS');
-    await step('rules', [done('ok')]);
+    await step('rules', [done('ok')], { workspace: folder });
     expect(JSON.stringify(model.requests.at(-1)?.messages)).toContain('ALWAYS USE TABS');
   });
 });

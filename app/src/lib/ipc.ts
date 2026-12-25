@@ -123,10 +123,11 @@ export const ai = {
   fetchModels: (provider: ProviderName) =>
     invoke<ModelInfo[]>("ai_fetch_models", { provider }),
 
-  inlineComplete: (contextBefore: string, language: string) =>
+  inlineComplete: (contextBefore: string, language: string, workspace: string) =>
     invoke<{ status: string; completion?: string }>("ai_inline_complete", {
       contextBefore,
       language,
+      workspace,
     }),
 };
 
@@ -387,6 +388,8 @@ export const system = {
     exit_code: number | null;
     agent_type: string;
     mode: string;
+    /** The folder that relative paths belong to. */
+    workspace?: string;
     model?: string;
     file_context?: string;
   }) => invoke<AgentStepResult>("agent_plan_step", { request }),
@@ -395,6 +398,8 @@ export const system = {
   agentApproveTool: (request: {
     agent_type: string;
     mode: string;
+    /** The folder that relative paths belong to. */
+    workspace?: string;
     session_id: string;
     model?: string;
     runId: string;
@@ -404,6 +409,8 @@ export const system = {
   agentDeclineTool: (request: {
     agent_type: string;
     mode: string;
+    /** The folder that relative paths belong to. */
+    workspace?: string;
     session_id: string;
     model?: string;
     runId: string;
@@ -419,19 +426,16 @@ export const system = {
     invoke<void>("agent_clear_thread", { threadId }),
   agentBtw: (
     message: string,
+    workspace: string,
     model?: string
   ) =>
     invoke<AgentBtwResult>("agent_btw", {
-      request: { message, model },
+      request: { message, workspace, model },
     }),
   agentTranscribe: (audioBase64: string, mimeType: string) =>
     invoke<AgentTranscribeResult>("agent_transcribe", {
       request: { audio_base64: audioBase64, mime_type: mimeType },
     }),
-  agentSetWorkspace: (cwd: string) =>
-    invoke<void>("agent_set_workspace", { cwd }),
-  agentGetWorkspace: () =>
-    invoke<{ workspaceRoot: string; processCwd: string }>("agent_get_workspace"),
   agentSkills: (cwd?: string) =>
     invoke<AgentSkillsResult>("agent_skills", { cwd }),
   agentMcp: (cwd?: string) =>

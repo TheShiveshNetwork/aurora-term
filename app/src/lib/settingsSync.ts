@@ -1,7 +1,7 @@
 import { useSettingsStore } from "../stores/useSettingsStore";
 import { applyAppConfig } from "./appConfig";
 import { downloadSettings, uploadSettings as upload } from "./cloud";
-import { config } from "./ipc";
+import { config, system } from "./ipc";
 
 async function markSynced() {
   const saved = await config.get();
@@ -20,7 +20,12 @@ export async function restoreSettings(): Promise<boolean> {
   const remote = await downloadSettings();
   if (!remote?.payload) return false;
   await config.saveDownloaded(remote.payload);
-  applyAppConfig(await config.get());
+  const restored = await config.get();
+  applyAppConfig(restored);
   await markSynced();
+  // The settings are saved, and the agent also reads them when it starts.
+  await system.agentUpdateSettings(restored).catch((error) =>
+    console.warn("Failed to give the settings to the agent:", error),
+  );
   return true;
 }

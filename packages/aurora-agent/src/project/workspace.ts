@@ -1,21 +1,18 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as path from 'node:path';
 
-// The app sets this when a project is opened. The working directory of this
-// process is a different one: in development it is the folder of the package.
-let workspaceRoot = process.cwd();
+/** Each window of the app has a project, so the folder belongs to the request and not to this process. */
+const workspace = new AsyncLocalStorage<string>();
 
-/** Returns false for a path that is not absolute. */
-export function setWorkspaceRoot(root: string): boolean {
-  if (!path.isAbsolute(root)) return false;
-  workspaceRoot = path.normalize(root);
-  return true;
+/** Does the work with relative paths that belong to `root`. */
+export function inWorkspace<Result>(root: string | null | undefined, work: () => Result): Result {
+  return root && path.isAbsolute(root) ? workspace.run(path.normalize(root), work) : work();
 }
 
 export function getWorkspaceRoot(): string {
-  return workspaceRoot;
+  return workspace.getStore() ?? process.cwd();
 }
 
-/** Relative paths belong to the workspace. */
 export function resolvePath(filePath: string): string {
-  return path.resolve(workspaceRoot, filePath);
+  return path.resolve(getWorkspaceRoot(), filePath);
 }

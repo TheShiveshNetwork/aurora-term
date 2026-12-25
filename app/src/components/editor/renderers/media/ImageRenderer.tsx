@@ -69,11 +69,12 @@ export function ImageRenderer({ filePath, fileName }: ImageRendererProps) {
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+    // The container is only there once the image is.
+  }, [imageSrc]);
 
   const fitScale = useMemo(() => {
     if (!naturalSize.w || !naturalSize.h || !containerSize.w || !containerSize.h) return 1;
-    return Math.min(containerSize.w / naturalSize.w, containerSize.h / naturalSize.h);
+    return Math.min(1, containerSize.w / naturalSize.w, containerSize.h / naturalSize.h);
   }, [naturalSize, containerSize]);
 
   const displayW = naturalSize.w ? Math.round(naturalSize.w * fitScale * zoom) : undefined;
@@ -152,14 +153,14 @@ export function ImageRenderer({ filePath, fileName }: ImageRendererProps) {
   return (
     <div className="h-full w-full flex flex-col">
       <div className="flex items-center justify-center gap-2 border-b border-outline/10 z-10 bg-surface-container-low/60 py-2 px-4 shrink-0">
-        <button onClick={() => setZoom((z) => Math.max(ZOOM_MIN, z - ZOOM_STEP))} className="p-1 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface">
+        <button title="Zoom out" onClick={() => setZoom((z) => Math.max(ZOOM_MIN, z - ZOOM_STEP))} className="p-1 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface">
           <Minus size={14} />
         </button>
         <span className="text-xs text-on-surface-variant min-w-[48px] text-center tabular-nums">{Math.round(zoom * 100)}%</span>
-        <button onClick={() => setZoom((z) => Math.min(ZOOM_MAX, z + ZOOM_STEP))} className="p-1 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface">
+        <button title="Zoom in" onClick={() => setZoom((z) => Math.min(ZOOM_MAX, z + ZOOM_STEP))} className="p-1 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface">
           <Plus size={14} />
         </button>
-        <button onClick={resetZoom} className="p-1 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface ml-2">
+        <button title="Reset zoom" onClick={resetZoom} className="p-1 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface ml-2">
           <RotateCw size={14} />
         </button>
       </div>

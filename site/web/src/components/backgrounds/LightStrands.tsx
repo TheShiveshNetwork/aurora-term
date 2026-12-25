@@ -1,6 +1,7 @@
-import { Renderer, Program, Mesh, Color, Triangle, RenderTarget } from 'ogl';
-import { useEffect, useRef, type CSSProperties } from 'react';
+import { Color, Mesh, Program, Renderer, Triangle } from 'ogl';
+import { useEffect, useRef } from 'react';
 
+const COLORS = ['#f96e16', '#7C3AED', '#06B6D4'];
 const MAX_STRANDS = 12;
 const MAX_COLORS = 8;
 
@@ -101,312 +102,86 @@ void main() {
 }
 `;
 
-const GLASS_FRAG = `#version 300 es
-precision highp float;
+/** The shader wants all colors, so the last one is repeated. */
+const PALETTE = Array.from({ length: MAX_COLORS }, (_, i) => [...new Color(COLORS[Math.min(i, COLORS.length - 1)])]);
 
-uniform sampler2D uScene;
-uniform vec2 uResolution;
-uniform float uRadius;
-uniform float uRefraction;
-uniform float uDispersion;
-
-out vec4 fragColor;
-
-vec2 toUv(vec2 p) {
-  return p * (uResolution.y / uResolution) + 0.5;
-}
-
-void main() {
-  vec2 p = (gl_FragCoord.xy - 0.5 * uResolution) / uResolution.y;
-  float d = length(p);
-  float r = uRadius;
-
-  float edge = fwidth(d) * 1.5;
-  float mask = 1.0 - smoothstep(r - edge, r + edge, d);
-  if (mask <= 0.0) {
-    fragColor = vec4(0.0);
-    return;
-  }
-
-  // sphere height: 0 at the rim, 1 at the center
-  float z = sqrt(max(r * r - d * d, 0.0)) / r;
-  float nd = d / r; // 0 at the center, 1 at the rim
-
-  // refraction is confined to a narrow band near the rim; the rest stays undistorted
-  vec2 dir = d > 0.0 ? p / d : vec2(0.0);
-  float lens = smoothstep(0.85, 1.0, nd) * pow(nd, 6.0);
-  vec2 offset = -dir * lens * uRefraction * 0.15;
-  vec2 disp = -dir * lens * uDispersion * 0.012;
-
-  vec3 light;
-  light.r = texture(uScene, toUv(p + offset - disp)).r;
-  light.g = texture(uScene, toUv(p + offset)).g;
-  light.b = texture(uScene, toUv(p + offset + disp)).b;
-
-  // neutral fresnel rim (no color tint so the glass stays clear)
-  float fres = pow(1.0 - z, 3.0);
-  vec3 rim = vec3(1.0) * fres * 0.18;
-
-  // specular highlight from the upper-left
-  vec2 lightDir = normalize(vec2(-0.55, 0.6));
-  float spec = pow(max(dot(p / max(r, 1e-4), lightDir), 0.0), 6.0);
-  spec *= smoothstep(r, r * 0.55, d);
-
-  vec3 emissive = light + rim + vec3(spec) * 0.4;
-  float emissiveA = clamp(max(max(emissive.r, emissive.g), emissive.b), 0.0, 1.0);
-
-  // almost clear glass body: only a faint neutral darkening, mostly near the rim
-  float bodyA = 0.05 + fres * 0.05;
-
-  // composite emissive light over the clear body (premultiplied)
-  float outA = emissiveA + bodyA * (1.0 - emissiveA);
-  vec3 outRGB = emissive;
-
-  outRGB *= mask;
-  outA *= mask;
-
-  fragColor = vec4(outRGB, outA);
-}
-`;
-
-export interface StrandsProps {
-  colors?: string[];
-  count?: number;
-  speed?: number;
-  amplitude?: number;
-  waviness?: number;
-  thickness?: number;
-  glow?: number;
-  taper?: number;
-  spread?: number;
-  hueShift?: number;
-  intensity?: number;
-  saturation?: number;
-  opacity?: number;
-  scale?: number;
-  glass?: boolean;
-  refraction?: number;
-  dispersion?: number;
-  glassSize?: number;
-  className?: string;
-  style?: CSSProperties;
-  onReady?: () => void;
-}
-
-const buildPalette = (colors: string[]): number[][] => {
-  const filled = colors && colors.length ? colors : ['#ffffff'];
-  const padded: number[][] = [];
-  for (let i = 0; i < MAX_COLORS; i++) {
-    const hex = filled[i] ?? filled[filled.length - 1];
-    const c = new Color(hex);
-    padded.push([c.r, c.g, c.b]);
-  }
-  return padded;
-};
-
-export default function Strands({
-  colors = ['#FF4242', '#7C3AED', '#06B6D4', '#EAB308'],
-  count = 3,
-  speed = 0.5,
-  amplitude = 1,
-  waviness = 1,
-  thickness = 0.7,
-  glow = 2.6,
-  taper = 3,
-  spread = 1,
-  hueShift = 0,
-  intensity = 0.6,
-  saturation = 1.5,
-  opacity = 1,
-  scale = 1.5,
-  glass = false,
-  refraction = 1,
-  dispersion = 1,
-  glassSize = 1,
-  className = '',
-  style,
-  onReady
-}: StrandsProps) {
-  const propsRef = useRef<Required<Omit<StrandsProps, 'className' | 'style' | 'onReady'>>>({
-    colors,
-    count,
-    speed,
-    amplitude,
-    waviness,
-    thickness,
-    glow,
-    taper,
-    spread,
-    hueShift,
-    intensity,
-    saturation,
-    opacity,
-    scale,
-    glass,
-    refraction,
-    dispersion,
-    glassSize
-  });
-  propsRef.current = {
-    colors,
-    count,
-    speed,
-    amplitude,
-    waviness,
-    thickness,
-    glow,
-    taper,
-    spread,
-    hueShift,
-    intensity,
-    saturation,
-    opacity,
-    scale,
-    glass,
-    refraction,
-    dispersion,
-    glassSize
-  };
-
-  const ctnDom = useRef<HTMLDivElement>(null);
-  const onReadyRef = useRef(onReady);
-  onReadyRef.current = onReady;
+/** Animated strands of light. */
+export default function LightStrands() {
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const ctn = ctnDom.current;
-    if (!ctn) return;
+    const container = containerRef.current;
+    if (!container) return;
 
     let renderer: Renderer;
     try {
-      renderer = new Renderer({
-        alpha: true,
-        premultipliedAlpha: true,
-        antialias: true
-      });
+      renderer = new Renderer({ alpha: true, premultipliedAlpha: true, antialias: true });
     } catch (error) {
-      console.warn('Strands: WebGL could not be initialized.', error);
-      onReadyRef.current?.();
+      console.warn('LightStrands: WebGL could not be initialized.', error);
       return;
     }
-    const gl = renderer.gl;
+    const { gl } = renderer;
     gl.clearColor(0, 0, 0, 0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.canvas.style.backgroundColor = 'transparent';
 
     const geometry = new Triangle(gl);
-    if (geometry.attributes.uv) {
-      delete geometry.attributes.uv;
-    }
-
+    delete geometry.attributes.uv;
     const program = new Program(gl, {
       vertex: VERT,
       fragment: FRAG,
       uniforms: {
         uTime: { value: 0 },
-        uResolution: { value: [ctn.offsetWidth, ctn.offsetHeight] },
-        uColors: { value: buildPalette(propsRef.current.colors) },
-        uColorCount: { value: Math.min(propsRef.current.colors.length, MAX_COLORS) },
-        uStrandCount: { value: Math.min(propsRef.current.count, MAX_STRANDS) },
-        uSpeed: { value: speed },
-        uAmplitude: { value: amplitude },
-        uWaviness: { value: waviness },
-        uThickness: { value: thickness },
-        uGlow: { value: glow },
-        uTaper: { value: taper },
-        uSpread: { value: spread },
-        uHueShift: { value: hueShift },
-        uIntensity: { value: intensity },
-        uOpacity: { value: opacity },
-        uScale: { value: scale },
-        uSaturation: { value: saturation }
+        uResolution: { value: [1, 1] },
+        uColors: { value: PALETTE },
+        uColorCount: { value: COLORS.length },
+        uStrandCount: { value: 3 },
+        uSpeed: { value: 0.5 },
+        uAmplitude: { value: 1 },
+        uWaviness: { value: 1 },
+        uThickness: { value: 0.7 },
+        uGlow: { value: 2.6 },
+        uTaper: { value: 3 },
+        uSpread: { value: 5 },
+        uHueShift: { value: 0 },
+        uIntensity: { value: 1 },
+        uOpacity: { value: 0.8 },
+        uScale: { value: 1.5 },
+        uSaturation: { value: 2.4 }
       }
     });
-
     const mesh = new Mesh(gl, { geometry, program });
+    container.appendChild(gl.canvas);
 
-    const renderTarget = new RenderTarget(gl, {
-      width: ctn.offsetWidth,
-      height: ctn.offsetHeight
-    });
-
-    const glassProgram = new Program(gl, {
-      vertex: VERT,
-      fragment: GLASS_FRAG,
-      uniforms: {
-        uScene: { value: renderTarget.texture },
-        uResolution: { value: [ctn.offsetWidth, ctn.offsetHeight] },
-        uRadius: { value: 0.46 * glassSize },
-        uRefraction: { value: refraction },
-        uDispersion: { value: dispersion }
-      }
-    });
-    const glassMesh = new Mesh(gl, { geometry, program: glassProgram });
-
-    ctn.appendChild(gl.canvas);
-
-    function resize() {
-      if (!ctn) return;
-      const width = ctn.offsetWidth;
-      const height = ctn.offsetHeight;
-      renderer.setSize(width, height);
-      program.uniforms.uResolution.value = [width, height];
-      renderTarget.setSize(width, height);
-      glassProgram.uniforms.uResolution.value = [width, height];
-    }
-    window.addEventListener('resize', resize);
-    resize();
-
-    let animateId = 0;
-    let didDrawOnce = false;
-    const update = (t: number) => {
-      animateId = requestAnimationFrame(update);
-      const current = propsRef.current;
-      program.uniforms.uTime.value = t * 0.001;
-      program.uniforms.uColors.value = buildPalette(current.colors);
-      program.uniforms.uColorCount.value = Math.min(current.colors.length, MAX_COLORS);
-      program.uniforms.uStrandCount.value = Math.min(Math.max(Math.round(current.count), 1), MAX_STRANDS);
-      program.uniforms.uSpeed.value = current.speed;
-      program.uniforms.uAmplitude.value = current.amplitude;
-      program.uniforms.uWaviness.value = current.waviness;
-      program.uniforms.uThickness.value = current.thickness;
-      program.uniforms.uGlow.value = current.glow;
-      program.uniforms.uTaper.value = current.taper;
-      program.uniforms.uSpread.value = current.spread;
-      program.uniforms.uHueShift.value = current.hueShift;
-      program.uniforms.uIntensity.value = current.intensity;
-      program.uniforms.uOpacity.value = current.opacity;
-      program.uniforms.uScale.value = current.scale;
-      program.uniforms.uSaturation.value = current.saturation;
-
-      if (current.glass) {
-        renderer.render({ scene: mesh, target: renderTarget });
-        glassProgram.uniforms.uScene.value = renderTarget.texture;
-        glassProgram.uniforms.uRefraction.value = current.refraction;
-        glassProgram.uniforms.uDispersion.value = current.dispersion;
-        glassProgram.uniforms.uRadius.value = 0.46 * current.glassSize;
-        renderer.render({ scene: glassMesh });
-      } else {
-        renderer.render({ scene: mesh });
-      }
-
-      if (!didDrawOnce) {
-        didDrawOnce = true;
-        onReadyRef.current?.();
-      }
+    let frame = 0;
+    const draw = (time: number) => {
+      program.uniforms.uTime.value = time * 0.001;
+      renderer.render({ scene: mesh });
+      frame = requestAnimationFrame(draw);
     };
-    animateId = requestAnimationFrame(update);
+
+    const sizeObserver = new ResizeObserver(() => {
+      const { offsetWidth, offsetHeight } = container;
+      renderer.setSize(offsetWidth, offsetHeight);
+      program.uniforms.uResolution.value = [offsetWidth, offsetHeight];
+      // Setting the size empties the canvas.
+      renderer.render({ scene: mesh });
+    });
+    sizeObserver.observe(container);
+    const visibilityObserver = new IntersectionObserver(([entry]) => {
+      cancelAnimationFrame(frame);
+      if (entry.isIntersecting) frame = requestAnimationFrame(draw);
+    });
+    visibilityObserver.observe(container);
 
     return () => {
-      cancelAnimationFrame(animateId);
-      window.removeEventListener('resize', resize);
-      if (ctn && gl.canvas.parentNode === ctn) {
-        ctn.removeChild(gl.canvas);
-      }
+      cancelAnimationFrame(frame);
+      sizeObserver.disconnect();
+      visibilityObserver.disconnect();
+      gl.canvas.remove();
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return <div ref={ctnDom} className={`relative w-full h-full bg-transparent ${className}`} style={style} />;
+  return <div ref={containerRef} className="relative w-full h-full bg-transparent" />;
 }

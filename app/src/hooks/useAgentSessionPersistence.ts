@@ -1,17 +1,17 @@
 import { useEffect } from "react";
 import { forgetAgentSession } from "../lib/agent/run";
 import { agentSessionRepository, requestModelTitle } from "../lib/agent/sessions";
-import { system } from "../lib/ipc";
 import { isRunActive, type SessionAgentState, useAgentStore } from "../stores/useAgentStore";
 import { useAppShellStore } from "../stores/useAppShellStore";
 
 /** Asks the model to name each session that still has a made-up title. */
-function nameSessions(sessions: Record<string, SessionAgentState>) {
-  const projectId = agentSessionRepository.getProjectId();
-  if (!projectId) return;
-  for (const [id, session] of Object.entries(sessions)) {
+function nameSessions() {
+  if (!agentSessionRepository.getProjectId()) return;
+  for (const id of Object.keys(useAgentStore.getState().sessions)) {
+    // Each request changes the store, which calls this function again.
+    const session = useAgentStore.getState().sessions[id];
     if (
-      !session.isAgentViewSession ||
+      !session?.isAgentViewSession ||
       session.titleSource !== "placeholder" ||
       session.titleAttempted ||
       !session.originalGoal
@@ -52,16 +52,9 @@ export function useAgentSessionPersistence() {
   const projectDirLabel = useAppShellStore((state) => state.projectDirLabel);
 
   useEffect(() => agentSessionRepository.start(), []);
-  useEffect(() => useAgentStore.subscribe((state) => nameSessions(state.sessions)), []);
+  useEffect(() => useAgentStore.subscribe(nameSessions), []);
 
   useEffect(() => {
-    // The agent resolves relative paths against the open project.
-    if (projectDir) {
-      system
-        .agentSetWorkspace(projectDir)
-        .catch((error) => console.warn("Failed to set the workspace of the agent:", error));
-    }
-
     let cancelled = false;
     showProjectSessions(projectDir, projectDirLabel, () => !cancelled).catch((error) =>
       console.warn("Failed to load the history of the agent:", error),

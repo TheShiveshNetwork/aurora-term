@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   calendarDaysAgo,
-  formatSessionSize,
   groupSessionsByRecency,
   sessionGroupLabel,
 } from "./sessionGroups";
@@ -106,13 +105,5 @@ describe("groupSessionsByRecency", () => {
     const touched = daysAgo(0, 22);
     expect(sessionGroupLabel(created, NOW)).toBe("Yesterday");
     expect(sessionGroupLabel(touched, NOW)).toBe("Today");
-  });
-});
-
-describe("formatSessionSize", () => {
-  it("scales the unit", () => {
-    expect(formatSessionSize(512)).toBe("512 B");
-    expect(formatSessionSize(2048)).toBe("2 KB");
-    expect(formatSessionSize(5 * 1024 * 1024)).toBe("5.0 MB");
   });
 });

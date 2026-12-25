@@ -31,6 +31,7 @@ import {
   tooltips,
 } from "@codemirror/view";
 import { ai } from "../../lib/ipc";
+import { workspaceDirectory } from "../../lib/workspace";
 import { inlineCompletion } from "./aiExtensions";
 import { slots } from "./slots";
 
@@ -84,7 +85,8 @@ export function aiSuggestions(filePath: string): Extension {
     fetchFn: async (state) => {
       const textBefore = state.sliceDoc(0, state.selection.main.head);
       if (!textBefore.trim()) return "";
-      const { completion } = await ai.inlineComplete(textBefore, filePath.split(".").pop() ?? "");
+      const language = filePath.split(".").pop() ?? "";
+      const { completion } = await ai.inlineComplete(textBefore, language, workspaceDirectory());
       return completion ?? "";
     },
   });

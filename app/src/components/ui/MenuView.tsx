@@ -20,8 +20,6 @@ interface MenuViewProps {
   style?: React.CSSProperties;
   anchorX?: number;
   anchorY?: number;
-  topBoundarySelector?: string;
-  bottomBoundarySelector?: string;
   triggerSelector?: string;
 }
 
@@ -34,8 +32,6 @@ export function MenuView({
   style,
   anchorX = 0,
   anchorY = 0,
-  topBoundarySelector = "#aurora-tab-bar",
-  bottomBoundarySelector = "#aurora-status-bar",
   triggerSelector,
 }: MenuViewProps) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -81,8 +77,8 @@ export function MenuView({
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
 
-      const topBoundaryEl = topBoundarySelector ? document.querySelector(topBoundarySelector) : null;
-      const bottomBoundaryEl = bottomBoundarySelector ? document.querySelector(bottomBoundarySelector) : null;
+      const topBoundaryEl = document.querySelector("#aurora-tab-bar");
+      const bottomBoundaryEl = document.querySelector("#aurora-status-bar");
 
       const safeTop = Math.max(MENU_MARGIN, topBoundaryEl ? topBoundaryEl.getBoundingClientRect().bottom : MENU_MARGIN);
       const safeBottom = Math.min(viewportHeight - MENU_MARGIN, bottomBoundaryEl ? bottomBoundaryEl.getBoundingClientRect().top : viewportHeight - MENU_MARGIN);
@@ -114,7 +110,7 @@ export function MenuView({
       window.removeEventListener("resize", updatePlacement);
       window.removeEventListener("scroll", updatePlacement, true);
     };
-  }, [anchorX, anchorY, open, variant, topBoundarySelector, bottomBoundarySelector]);
+  }, [anchorX, anchorY, open, variant]);
 
   if (!open) return null;
 

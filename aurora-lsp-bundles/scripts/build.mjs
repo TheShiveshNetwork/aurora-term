@@ -13,7 +13,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, mkdirSync, chmodSync, readFileSync, writeFileSync, cpSync, existsSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, chmodSync, readFileSync, writeFileSync, cpSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { gunzipSync } from "node:zlib";
 import { join, basename } from "node:path";
@@ -21,11 +21,12 @@ import { REGISTRY, HOST_TOOLCHAIN, PLATFORMS, substitute } from "./registry.mjs"
 
 const ROOT = process.cwd();
 const DIST = join(ROOT, "dist");
+const HASH_CHARS = 8;
 const SKIP_UPLOAD = process.env.SKIP_UPLOAD === "1";
 
 // All bundles + manifest.json live in ONE rolling GitHub release so we never
-// accumulate releases. Asset names are deterministic (<lang>-<ver>-<plat>),
-// so clients cache by version and only re-download when the manifest changes.
+// accumulate releases. Asset names are <lang>-<ver>-<hash>-<plat>. Clients
+// cache by version and only re-download when the manifest changes.
 const REPO = "TheShiveshNetwork/aurora-term";
 const RELEASE_TAG = "lsp-bundles";
 const RAW_BASE = `https://github.com/${REPO}/releases/download/${RELEASE_TAG}`;
@@ -159,8 +160,20 @@ async function buildNpm(spec, plat, work) {
 
 async function buildGithub(spec, plat, work) {
   const { dl, version } = await latestReleaseAsset(spec, plat, work);
+  const entry_relative = substitute(spec.entry_relative, plat, version);
   const { path, ext } = repackage(dl, work, basename(spec.entry_relative) + (plat.os === "windows" ? ".exe" : ""));
-  return { bundle: path, ext, entry_relative: spec.entry_relative, kind: "native", version };
+  assertContains(path, plat.os === "windows" ? [`${entry_relative}.exe`, entry_relative] : [entry_relative]);
+  return { bundle: path, ext, entry_relative, kind: "native", version };
+}
+
+// Fails the build of a bundle whose program is not where the manifest says.
+function assertContains(archive, names) {
+  const isZip = archive.endsWith(".zip") && process.platform !== "win32";
+  const listing = isZip
+    ? execFileSync("unzip", ["-Z1", archive], { encoding: "utf8", maxBuffer: 1e8 })
+    : execFileSync("tar", ["-tf", archive], { encoding: "utf8", maxBuffer: 1e8 });
+  const files = new Set(listing.split(/\r?\n/).map((file) => file.replace(/^\.\//, "")));
+  if (!names.some((name) => files.has(name))) throw new Error(`${basename(archive)} has no ${names[0]}`);
 }
 
 async function latestGoVersion(module) {
@@ -172,12 +185,14 @@ async function latestGoVersion(module) {
 
 async function buildGo(spec, plat, work) {
   const version = spec.version || (await latestGoVersion(spec.module));
-  const gobin = join(work, "gobin");
-  mkdirSync(gobin, { recursive: true });
-  sh(process.platform === "win32" ? "go.exe" : "go", ["install", `${spec.module}@${version}`], undefined, { env: { ...process.env, GOOS: plat.goos, GOARCH: plat.goarch, GOBIN: gobin } });
-  const binName = basename(spec.entry_relative);
-  const built = join(gobin, binName);
-  if (!existsSync(built)) throw new Error(`go install produced no ${binName}`);
+  // Go refuses GOBIN for another platform, and then uses a folder below GOPATH/bin.
+  const gopath = join(work, "go");
+  const env = { ...process.env, GOPATH: gopath, GOOS: plat.goos, GOARCH: plat.goarch, GOFLAGS: "-modcacherw" };
+  delete env.GOBIN;
+  sh("go", ["install", `${spec.module}@v${version}`], work, { env });
+  const binName = basename(spec.entry_relative) + (plat.os === "windows" ? ".exe" : "");
+  const gobin = [join(gopath, "bin"), join(gopath, "bin", `${plat.goos}_${plat.goarch}`)].find((folder) => existsSync(join(folder, binName)));
+  if (!gobin) throw new Error(`go install produced no ${binName}`);
   const out = join(work, "bundle.tar.gz");
   sh("tar", ["-czf", out, "-C", gobin, binName]);
   return { bundle: out, ext: "tar.gz", entry_relative: spec.entry_relative, kind: "native", version };
@@ -193,7 +208,8 @@ async function buildOne(spec, plat) {
 
   const sha = sha256File(result.bundle);
   const version = result.version || spec.version;
-  const assetName = `${spec.id}-${version}-${plat.key}.${result.ext}`;
+  // With the hash, a rebuild does not replace a file that the published manifest still names.
+  const assetName = `${spec.id}-${version}-${sha.slice(0, HASH_CHARS)}-${plat.key}.${result.ext}`;
   const dst = join(DIST, spec.id, plat.key, assetName);
   mkdirSync(join(DIST, spec.id, plat.key), { recursive: true });
   cpSync(result.bundle, dst);
@@ -202,16 +218,27 @@ async function buildOne(spec, plat) {
   return { assetName, sha, kind: result.kind, entry_relative: result.entry_relative, version };
 }
 
-// Publish every bundle (plus manifest.json) to a single rolling release. We
-// delete the previous release + tag first so the same stable tag/URL is reused
-// every run — no release accumulation, CDN-backed downloads, nothing in git.
-async function publishRollingRelease(files) {
+// Publishes every bundle to a single rolling release, so that the URL of the
+// manifest stays the same. The manifest comes after the bundles that it names, and the old bundles
+// are deleted last, so that the release works all the time.
+async function publishRollingRelease(bundles, manifest) {
   if (SKIP_UPLOAD) { console.log("SKIP_UPLOAD set; not publishing"); return; }
-  if (!process.env.GITHUB_TOKEN && !process.env.GH_TOKEN) throw new Error("GITHUB_TOKEN required to publish bundles");
-  try { sh("gh", ["release", "delete", RELEASE_TAG, "--repo", REPO, "--yes"], ROOT, { stdio: "ignore" }); } catch {}
-  try { sh("gh", ["api", "-X", "DELETE", `/repos/${REPO}/git/refs/tags/${RELEASE_TAG}`], ROOT, { stdio: "ignore" }); } catch {}
-  sh("gh", ["release", "create", RELEASE_TAG, "--repo", REPO, "--title", "LSP Bundles", "--notes", `Automated prebuilt LSP bundles @ ${new Date().toISOString()}`, ...files], ROOT);
-  console.log(`published ${files.length} assets to rolling release ${RELEASE_TAG}`);
+  if (!process.env.GH_TOKEN) throw new Error("GITHUB_TOKEN required to publish bundles");
+  const release = (command, ...args) => sh("gh", ["release", command, RELEASE_TAG, "--repo", REPO, ...args], ROOT);
+  const notes = `Automated prebuilt LSP bundles @ ${new Date().toISOString()}`;
+  const list = ["release", "view", RELEASE_TAG, "--repo", REPO, "--json", "assets", "--jq", ".assets[].name"];
+  let published = [];
+  try {
+    published = execFileSync("gh", list, { encoding: "utf8" }).split("\n").filter(Boolean);
+    release("edit", "--latest=false", "--notes", notes);
+  } catch {
+    release("create", "--latest=false", "--title", "LSP Bundles", "--notes", notes);
+  }
+  if (bundles.length > 0) release("upload", "--clobber", ...bundles);
+  release("upload", "--clobber", manifest);
+  const current = new Set([...bundles, manifest].map((file) => basename(file)));
+  for (const name of published.filter((name) => !current.has(name))) release("delete-asset", name, "--yes");
+  console.log(`published ${bundles.length} bundles to rolling release ${RELEASE_TAG}`);
 }
 
 // Regenerate manifest.json from already-built `dist/` artifacts without any
@@ -232,10 +259,10 @@ async function manifestFromDist() {
       const sha = sha256File(join(dir, assetName));
       const ext = assetName.endsWith(".zip") ? "zip" : "tar.gz";
       const base = assetName.slice(0, assetName.length - (ext.length + 1));
-      // assetName = "<id>-<version>-<plat>.<ext>" -> recover the real version.
-      langVersion = base.slice(spec.id.length + 1, base.length - (plat.key.length + 1));
+      // assetName = "<id>-<version>-<hash>-<plat>.<ext>" -> recover the real version.
+      langVersion = base.slice(spec.id.length + 1, base.length - (HASH_CHARS + 1 + plat.key.length + 1));
       langKind = spec.eco === "npm" ? "node" : "native";
-      langEntry = spec.entry_relative;
+      langEntry = substitute(spec.entry_relative, plat, langVersion);
       const url = `${RAW_BASE}/${assetName}`;
       platforms[plat.key] = { url, sha256: sha };
     }
@@ -284,11 +311,7 @@ async function main() {
     if (manifest[id]) delete manifest[id];
   }
   writeFileSync(join(ROOT, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
-  // The manifest is a release asset too, so the app fetches it from the same
-  // stable URL as the bundles (no need to commit it back into the repo).
-  toUpload.push(join(ROOT, "manifest.json"));
-  await publishRollingRelease(toUpload);
-  console.log("manifest.json written; uploaded", toUpload.length, "assets");
+  await publishRollingRelease(toUpload, join(ROOT, "manifest.json"));
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

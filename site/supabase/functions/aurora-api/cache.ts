@@ -29,7 +29,7 @@ const HOUR_MS = 60 * 60 * 1000;
 /** How long a row is served before GitHub is asked again. */
 const MAX_AGE_MS: Record<ReleaseKey, number> = {
   app_release: 3 * HOUR_MS,
-  lsp_release: 7 * 24 * HOUR_MS,
+  lsp_release: 24 * HOUR_MS,
 };
 
 export async function readRow(key: ReleaseKey): Promise<StoredRow | null> {
@@ -54,7 +54,7 @@ export async function writeRow(key: ReleaseKey, row: ReleaseRow): Promise<void> 
   });
 }
 
-/** Marks a row as up to date. */
+/** Lets a row be served for its full time again. */
 export async function touchRow(key: ReleaseKey): Promise<void> {
   await callSupabase(`/rest/v1/release_cache?key=eq.${key}`, {
     method: "PATCH",

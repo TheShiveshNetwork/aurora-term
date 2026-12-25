@@ -5,6 +5,7 @@ import { developerPlanAgent } from '../agents/developer-plan-agent';
 import { auraMemory } from '../agents/memory';
 import { terminalAgent } from '../agents/terminal-agent';
 import { mastra } from '../mastra';
+import { inWorkspace } from '../project/workspace';
 import { compactThread } from '../runs/compaction';
 import { describeError } from '../runs/errors';
 import { runAgent, type RunOutcome } from '../runs/run-agent';
@@ -16,6 +17,8 @@ const agentSchema = z.object({
   session_id: z.string().min(1),
   agent_type: z.string().nullish(),
   mode: z.string().nullish(),
+  /** The folder that relative paths belong to. */
+  workspace: z.string().nullish(),
   model: z.string().nullish(),
 });
 
@@ -50,7 +53,7 @@ function resumeRun(
   resumeData: Record<string, unknown>,
 ): Promise<RunOutcome> {
   const { session_id: threadId, model, runId, toolCallId } = request;
-  return onThread(threadId, async (signal) => {
+  return onThread(request, async (signal) => {
     takeSuspendedRun(threadId);
     return runAgent({
       threadId,
@@ -64,12 +67,12 @@ function resumeRun(
 }
 
 async function onThread(
-  threadId: string,
+  { session_id: threadId, workspace }: z.infer<typeof agentSchema>,
   work: (signal: AbortSignal) => Promise<RunOutcome>,
 ): Promise<RunOutcome> {
   try {
     return await runOnThread(threadId, async (signal) => {
-      const outcome = await work(signal);
+      const outcome = await inWorkspace(workspace, () => work(signal));
       if (outcome.status === 'requires_approval') rememberSuspendedRun(threadId, outcome.runId);
       return outcome;
     });
@@ -85,9 +88,9 @@ export function registerRunRoutes(server: FastifyInstance) {
     const { session_id: threadId, model, goal } = step;
     // Before the queue, so that the app does not show the thoughts about the previous goal.
     if (goal) forgetThinking(threadId);
-    return onThread(threadId, async (signal) => {
+    return onThread(step, async (signal) => {
       await dropSuspendedRun(threadId);
-      await compactThread(threadId, signal);
+      await compactThread(threadId, model ?? undefined, signal);
       return runAgent({
         threadId,
         agent: selectAgent(step),

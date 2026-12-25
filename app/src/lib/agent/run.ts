@@ -9,7 +9,13 @@ import { closeAgentDiffs, openAgentDiff, readIfPresent } from "./diffs";
 import { sanitizeMessage } from "./envelope";
 import { resolveAgentPath } from "./paths";
 import { readThinking, watchThinking } from "./thinking";
-import { endHiddenShell, interruptAgentCommand, isTerminalOccupied, runAgentCommand } from "./shell";
+import {
+  endHiddenShell,
+  interruptAgentCommand,
+  isTerminalOccupied,
+  releaseAgentCommand,
+  runAgentCommand,
+} from "./shell";
 
 const MAX_STEPS = 15;
 
@@ -21,8 +27,8 @@ const TERMINAL_OCCUPIED =
 const REPEATED_CALL =
   "You have just made exactly this call. Do not repeat it: use the result that you already have, or answer.";
 
-/** Asks the agent for its next step. */
-type NextRequest = () => Promise<AgentStepResult>;
+/** Asks the agent for its next step. Resolves to null when the run was stopped before it could ask. */
+type NextRequest = () => Promise<AgentStepResult | null>;
 
 /** The last tool call of each session, to stop a model that repeats itself. */
 const lastToolCalls = new Map<string, string>();
@@ -44,7 +50,7 @@ async function advance(sessionId: string, taskId: string, first: NextRequest) {
     let next: NextRequest | null = first;
     while (next && isCurrent(sessionId, taskId)) {
       const step = await next();
-      if (!isCurrent(sessionId, taskId)) return;
+      if (!step || !isCurrent(sessionId, taskId)) return;
       next = await handleStep(sessionId, taskId, step);
     }
   } catch (error) {
@@ -143,7 +149,7 @@ async function handleCommand(
   const store = useAgentStore.getState();
   if (isTerminalOccupied(sessionId)) {
     return () =>
-      call ? declineTool(sessionId, call, TERMINAL_OCCUPIED) : planStep(sessionId, { output: TERMINAL_OCCUPIED, exitCode: -1 });
+      call ? declineTool(sessionId, call, TERMINAL_OCCUPIED) : planStep(sessionId, taskId, { output: TERMINAL_OCCUPIED, exitCode: -1 });
   }
 
   const label = command.length > 35 ? `${command.slice(0, 35)}…` : command;
@@ -160,11 +166,11 @@ async function handleCommand(
     store.setStatus(sessionId, "paused");
     return null;
   }
-  return () => runPendingCommand(sessionId);
+  return () => runPendingCommand(sessionId, taskId);
 }
 
 /** Runs the command that was waiting, and gives its result to the agent. */
-async function runPendingCommand(sessionId: string): Promise<AgentStepResult> {
+async function runPendingCommand(sessionId: string, taskId: string): Promise<AgentStepResult | null> {
   const store = useAgentStore.getState();
   const session = getSession(sessionId);
   const index = session?.queue.findIndex((command) => command.status === "requires_action") ?? -1;
@@ -181,26 +187,28 @@ async function runPendingCommand(sessionId: string): Promise<AgentStepResult> {
     if (node) store.updateChainNode(sessionId, node.id, { status: "failed" });
     return call
       ? declineTool(sessionId, call, TERMINAL_OCCUPIED)
-      : planStep(sessionId, { output: TERMINAL_OCCUPIED, exitCode: -1 });
+      : planStep(sessionId, taskId, { output: TERMINAL_OCCUPIED, exitCode: -1 });
   }
 
   store.updateCommand(sessionId, index, { status: "running" });
   if (node) store.updateChainNode(sessionId, node.id, { status: "active" });
 
   const startedAt = Date.now();
-  const result = await runAgentCommand(sessionId, pending.command);
+  const result = await runAgentCommand(sessionId, pending.command, session.workspace, () =>
+    isCurrent(sessionId, taskId),
+  );
+  // The next task may have begun, and must not get this result.
+  if (!result || !isCurrent(sessionId, taskId)) return null;
   // It makes sense to ask again for the result of a command that still runs.
   if (result.unfinished) lastToolCalls.delete(sessionId);
 
   const durationMs = Date.now() - startedAt;
-  if (session.taskId && isCurrent(sessionId, session.taskId)) {
-    const succeeded = result.exitCode === 0;
-    store.updateCommand(sessionId, index, { status: succeeded ? "success" : "error", durationMs });
-    if (node) store.updateChainNode(sessionId, node.id, { status: succeeded ? "done" : "failed", durationMs });
-  }
+  const succeeded = result.exitCode === 0;
+  store.updateCommand(sessionId, index, { status: succeeded ? "success" : "error", durationMs });
+  if (node) store.updateChainNode(sessionId, node.id, { status: succeeded ? "done" : "failed", durationMs });
   return call
     ? approveTool(sessionId, call, { stdout: result.output, stderr: "", exitCode: result.exitCode })
-    : planStep(sessionId, result);
+    : planStep(sessionId, taskId, result);
 }
 
 async function handleWrite(
@@ -208,7 +216,7 @@ async function handleWrite(
   taskId: string,
   call: PendingToolCall,
 ): Promise<NextRequest | null> {
-  const path = resolveAgentPath(call.args.path ?? "");
+  const path = resolveAgentPath(call.args.path ?? "", getSession(sessionId)?.workspace);
   const needsReview = await isReviewEnabled(sessionId);
   if (!isCurrent(sessionId, taskId)) return null;
 
@@ -221,7 +229,7 @@ async function handleWrite(
   });
   store.setPendingToolCall(sessionId, call);
   store.setFileChange(sessionId, { path, type: call.name === "write_file" ? "write" : "patch", status: "pending" });
-  if (!needsReview) return () => writePendingFile(sessionId);
+  if (!needsReview) return () => writePendingFile(sessionId, taskId);
 
   store.setStatus(sessionId, "paused");
   await openAgentDiff(sessionId, path, call.args).catch((error) =>
@@ -233,7 +241,7 @@ async function handleWrite(
 }
 
 /** Lets the agent do the write that was waiting, and remembers how to undo it. */
-async function writePendingFile(sessionId: string): Promise<AgentStepResult> {
+async function writePendingFile(sessionId: string, taskId: string): Promise<AgentStepResult | null> {
   const store = useAgentStore.getState();
   const call = getSession(sessionId)?.pendingToolCall;
   if (!call) throw new Error("There is no file to write.");
@@ -243,20 +251,24 @@ async function writePendingFile(sessionId: string): Promise<AgentStepResult> {
     console.warn(`The change to ${path} cannot be undone, because it could not be read before:`, error);
     return undefined;
   });
+  if (!isCurrent(sessionId, taskId)) return null;
   try {
     return await approveTool(sessionId, call);
   } finally {
     const writtenContent = await readIfPresent(path).catch(() => undefined);
-    if (previousContent !== undefined && writtenContent !== undefined && writtenContent !== previousContent) {
-      store.recordTurnFileChange(sessionId, { path, previousContent, writtenContent, toolName: call.name });
+    // A refresh drops unsaved edits, so not when the write has failed.
+    if (writtenContent !== undefined && writtenContent !== previousContent) {
+      if (previousContent !== undefined) {
+        store.recordTurnFileChange(sessionId, { path, previousContent, writtenContent, toolName: call.name });
+      }
+      refreshOpenFile(path);
     }
-    refreshOpenFile(path);
   }
 }
 
 function settleFileChange(sessionId: string, call: PendingToolCall, status: "approved" | "rejected"): string {
   const store = useAgentStore.getState();
-  const path = resolveAgentPath(call.args.path ?? "");
+  const path = resolveAgentPath(call.args.path ?? "", getSession(sessionId)?.workspace);
   const node = getSession(sessionId)?.chainNodes.find(
     (candidate) => candidate.status === "active" && candidate.subLabel === path,
   );
@@ -274,10 +286,11 @@ export function refreshOpenFile(path: string) {
 
 async function planStep(
   sessionId: string,
+  taskId: string,
   previous: { output: string; exitCode: number } | null,
-): Promise<AgentStepResult> {
+): Promise<AgentStepResult | null> {
   const session = getSession(sessionId);
-  if (!session?.taskId) throw new Error("This agent session does not exist anymore.");
+  if (!session) return null;
   if (session.stepCount >= MAX_STEPS) {
     return {
       status: "completed",
@@ -286,7 +299,8 @@ async function planStep(
   }
   useAgentStore.getState().incrementStep(sessionId);
 
-  const fileContext = await readFileContext(sessionId);
+  const fileContext = await readFileContext(sessionId, session.workspace);
+  if (!isCurrent(sessionId, taskId)) return null;
   let goal = previous ? null : session.originalGoal;
   if (goal && isTerminalOccupied(sessionId)) {
     goal += `\n\n[TERMINAL STATE] ${TERMINAL_OCCUPIED} Explain this in the \`message\` field of your normal JSON answer.`;
@@ -299,6 +313,7 @@ async function planStep(
     agent_type: session.agentType,
     mode: session.agentMode,
     model: session.model,
+    workspace: session.workspace,
     file_context: fileContext,
   });
 }
@@ -310,6 +325,7 @@ function toolRequest(sessionId: string, { runId, toolCallId }: PendingToolCall) 
     mode: session?.agentMode ?? "build",
     session_id: sessionId,
     model: session?.model,
+    workspace: session?.workspace,
     runId,
     toolCallId,
   };
@@ -341,14 +357,14 @@ function isSensitiveCommand(command: string): boolean {
 }
 
 /** Describes the file that the session belongs to, with the selected lines. */
-async function readFileContext(sessionId: string): Promise<string | undefined> {
+async function readFileContext(sessionId: string, workspace: string): Promise<string | undefined> {
   const tab = useSessionStore.getState().tabs.find((candidate) => candidate.id === sessionId);
   if (!tab?.filePath) return undefined;
   const selection = tab.selection?.text.trim() ? { path: tab.filePath, ...tab.selection } : null;
   try {
     const { context } = await system.agentFileContext(
       [tab.filePath],
-      workspaceDirectory() || undefined,
+      workspace || undefined,
       undefined,
       selection,
     );
@@ -393,10 +409,11 @@ export function startTask(sessionId: string, goal: string, agentType: AgentType,
   const store = useAgentStore.getState();
   const taskId = crypto.randomUUID();
   lastToolCalls.delete(sessionId);
+  releaseAgentCommand(sessionId);
   closeAgentDiffs(sessionId);
   store.addChatMessage(sessionId, { role: "user", content: goal, agentType });
-  store.startTask(sessionId, { id: taskId, goal, agentType, model });
-  void advance(sessionId, taskId, () => planStep(sessionId, null));
+  store.startTask(sessionId, { id: taskId, goal, agentType, model, workspace: workspaceDirectory() });
+  void advance(sessionId, taskId, () => planStep(sessionId, taskId, null));
 }
 
 export function retryTask(sessionId: string) {
@@ -408,11 +425,12 @@ export function retryTask(sessionId: string) {
 export async function approvePending(sessionId: string) {
   const session = getSession(sessionId);
   if (session?.status !== "paused" || !session.taskId) return;
+  const { taskId } = session;
   const name = session.pendingToolCall?.name;
   const isWrite = name === "write_file" || name === "patch_file";
   useAgentStore.getState().setStatus(sessionId, "executing");
-  await advance(sessionId, session.taskId, () =>
-    isWrite ? writePendingFile(sessionId) : runPendingCommand(sessionId),
+  await advance(sessionId, taskId, () =>
+    isWrite ? writePendingFile(sessionId, taskId) : runPendingCommand(sessionId, taskId),
   );
 }
 

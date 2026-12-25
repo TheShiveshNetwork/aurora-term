@@ -1,8 +1,7 @@
 import { CloudUpload, Github, User } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import * as cloud from "../../lib/cloud";
-import { errorMessage } from "../../lib/errors";
-import type { AuthStatus } from "../../lib/ipc";
+import { useState } from "react";
+import { useAccount } from "../../hooks/useAccount";
+import { signInOAuth } from "../../lib/cloud";
 import { restoreSettings, uploadSettings } from "../../lib/settingsSync";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useUpdateStore } from "../../stores/useUpdateStore";
@@ -16,34 +15,9 @@ async function syncSettings() {
 
 export function AccountMenu() {
   const [isOpen, setIsOpen] = useState(false);
-  const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { account, isSignedIn, isBusy, error, run } = useAccount();
   const isSynced = useSettingsStore((state) => state.cloudSynced);
   const hasUpdate = useUpdateStore((state) => state.info?.available ?? false);
-  const isSignedIn = auth?.signed_in ?? false;
-
-  const loadAuth = useCallback(() => {
-    cloud
-      .authStatus()
-      .then(setAuth)
-      .catch((reason) => console.warn("Failed to read the account:", reason));
-  }, []);
-  useEffect(() => {
-    loadAuth();
-    return cloud.onAuthChange(loadAuth);
-  }, [loadAuth]);
-
-  const run = async (action: () => Promise<void>) => {
-    setIsBusy(true);
-    setError(null);
-    try {
-      await action();
-    } catch (reason) {
-      setError(errorMessage(reason));
-    }
-    setIsBusy(false);
-  };
 
   const accent = isSignedIn
     ? "bg-[rgba(90,200,150,0.14)] text-[#5AC896]"
@@ -55,6 +29,7 @@ export function AccountMenu() {
           isSignedIn ? "outline-[rgba(90,200,150,0.35)]" : "outline-[rgba(154,124,255,0.2)]"
         }`}
         onClick={() => setIsOpen(!isOpen)}
+        id="account-menu-trigger"
         title="Account & Sync"
       >
         <span className={`w-7 h-7 rounded-full flex items-center justify-center ${accent}`}>
@@ -65,14 +40,14 @@ export function AccountMenu() {
         )}
       </button>
 
-      <MenuView open={isOpen} onClose={() => setIsOpen(false)} className="absolute right-0 mt-1.5 w-72">
+      <MenuView open={isOpen} onClose={() => setIsOpen(false)} triggerSelector="#account-menu-trigger" className="absolute right-0 mt-1.5 w-72">
         <div className="px-3 pt-2 pb-1 flex items-center gap-2">
           <span className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${accent}`}>
             <User size={14} />
           </span>
           <div className="min-w-0">
             <div className="text-[13px] font-semibold truncate text-[#E8EAF0]">
-              {isSignedIn ? (auth?.username ?? auth?.email) : "Authenticate"}
+              {isSignedIn ? (account?.username ?? account?.email) : "Authenticate"}
             </div>
             {!isSignedIn && <div className="text-[11px] text-[rgba(232,234,240,0.35)]">Sign in to sync settings</div>}
           </div>
@@ -107,7 +82,7 @@ export function AccountMenu() {
               size="md"
               className="w-full"
               disabled={isBusy}
-              onClick={() => run(async () => setAuth(await cloud.signInOAuth()))}
+              onClick={() => run(signInOAuth)}
             >
               <Github size={13} /> Continue with GitHub
             </Button>

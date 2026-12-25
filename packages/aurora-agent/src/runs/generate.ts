@@ -18,8 +18,6 @@ export interface SuspendedCall {
 
 export interface Generation {
   text: string;
-  /** The answer has passed the schema already. */
-  isValidated: boolean;
   /** The answer ends with tool calls, because the limit of steps was reached. */
   isUnfinished: boolean;
   /** Errors of the file changes that did not work out. */
@@ -41,8 +39,8 @@ async function settle<T>(value: Promise<T>): Promise<T | undefined> {
 function readFailedWrites(results: Awaited<ModelStream['toolResults']>): Generation['failedWrites'] {
   return results.flatMap(({ payload: { toolName, result } }) => {
     if (toolName !== 'write_file' && toolName !== 'patch_file') return [];
-    const failed = typeof result === 'object' && result !== null && 'error' in result && typeof result.error === 'string';
-    return failed ? [{ toolName, error: String(result.error) }] : [];
+    if (typeof result !== 'object' || result === null || 'refused' in result) return [];
+    return 'error' in result && typeof result.error === 'string' ? [{ toolName, error: result.error }] : [];
   });
 }
 
@@ -70,7 +68,6 @@ async function readStream(threadId: string, stream: ModelStream): Promise<Genera
   const isSuspended = finishReason === 'suspended' && suspendPayload;
   return {
     text: object ? JSON.stringify(object) : text,
-    isValidated: Boolean(object),
     isUnfinished: finishReason === 'tool-calls',
     failedWrites: readFailedWrites(toolResults),
     suspended: isSuspended
@@ -116,7 +113,6 @@ export async function generate(
     } catch (error) {
       generation = {
         text: '',
-        isValidated: false,
         isUnfinished: false,
         failedWrites: [],
         suspended: null,

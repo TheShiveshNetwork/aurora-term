@@ -1,3 +1,4 @@
+import type { RE2JS } from 're2js';
 import { z } from 'zod';
 import { defineTool } from './define-tool';
 import { resolveDirectory, takeFirst, walkFiles } from './files';
@@ -5,7 +6,7 @@ import { compileGlob } from './glob-pattern';
 
 const MAX_FILES = 500;
 
-async function* matching(root: string, pattern: RegExp) {
+async function* matching(root: string, pattern: RE2JS) {
   for await (const file of walkFiles(root)) if (pattern.test(file)) yield file;
 }
 

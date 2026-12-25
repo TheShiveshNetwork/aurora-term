@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  isAbsolutePath,
   projectRelativePath,
   resolveAgentPath,
 } from "./paths";
@@ -10,23 +9,13 @@ function setProject(path: string, cwd = "") {
   useAppShellStore.setState({ projectDir: path, cwdAbsolute: cwd });
 }
 
-describe("isAbsolutePath", () => {
-  it("recognises drive, UNC and POSIX roots", () => {
-    expect(isAbsolutePath("D:\\builds\\aurora\\.rules")).toBe(true);
-    expect(isAbsolutePath("C:/Users/x/file.ts")).toBe(true);
-    expect(isAbsolutePath("\\\\server\\share\\f.txt")).toBe(true);
-    expect(isAbsolutePath("/home/x/f.txt")).toBe(true);
-  });
-
-  it("rejects relative paths", () => {
-    expect(isAbsolutePath(".rules")).toBe(false);
-    expect(isAbsolutePath("src/app/main.ts")).toBe(false);
-    expect(isAbsolutePath("./src/app/main.ts")).toBe(false);
-  });
-});
-
 describe("resolveAgentPath", () => {
   beforeEach(() => setProject("", ""));
+
+  it("prefers the folder of the run to the one that is open now", () => {
+    setProject("D:\\other");
+    expect(resolveAgentPath("a.ts", "D:\\mine")).toBe("D:\\mine\\a.ts");
+  });
 
   it("passes absolute paths through untouched", () => {
     setProject("D:\\builds\\aurora");

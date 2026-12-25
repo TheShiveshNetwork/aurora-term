@@ -1,6 +1,6 @@
 import type { Agent } from '@mastra/core/agent';
 import { resolveModel } from '../agents/models';
-import { isWorkingMemoryEnabled } from '../agents/working-memory-policy';
+import { supportsWorkingMemory } from '../agents/working-memory-policy';
 import { RESOURCE_ID } from '../agents/memory';
 import { rootLogger } from '../logger';
 import { withWorkingDirectory } from '../tools/shell';
@@ -55,17 +55,18 @@ function repairPrompt(answer: string): string {
   );
 }
 
-function needsRepair({ error, suspended, blockedBy, isUnfinished, isValidated, text }: Generation): boolean {
-  if (error || suspended || blockedBy || isUnfinished || isValidated) return false;
+function needsRepair({ error, suspended, blockedBy, isUnfinished, text }: Generation): boolean {
+  if (error || suspended || blockedBy || isUnfinished) return false;
   return !isUsableEnvelope(findEnvelope(text));
 }
 
 async function generateAnswer({ threadId, agent, model, signal, input }: AgentRun): Promise<Generation> {
+  const modelId = model ?? (await agent.getModel()).modelId;
   const options = {
     memory: {
       thread: threadId,
       resource: RESOURCE_ID,
-      ...(!isWorkingMemoryEnabled(model) && { options: { workingMemory: { enabled: false } } }),
+      ...(!supportsWorkingMemory(modelId) && { options: { workingMemory: { enabled: false } } }),
     },
     // Every call goes through the app, which asks the user or approves it.
     requireToolApproval: true,

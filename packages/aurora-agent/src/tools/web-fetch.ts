@@ -1,11 +1,17 @@
+import type { LookupAddress } from 'node:dns';
 import { lookup } from 'node:dns/promises';
+import * as http from 'node:http';
+import * as https from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { z } from 'zod';
 import { defineTool } from './define-tool';
+import { htmlToText } from './html';
 
 const TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 5;
 const MAX_BYTES = 5 * 1024 * 1024;
+/** About 15,000 tokens. It stays in the history of the conversation. */
+const MAX_CHARS = 60_000;
 
 const privateNetworks = new BlockList();
 for (const [network, prefix] of [
@@ -15,80 +21,85 @@ for (const [network, prefix] of [
   ['127.0.0.0', 8],
   ['169.254.0.0', 16],
   ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
   ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['224.0.0.0', 3],
 ] as const) {
   privateNetworks.addSubnet(network, prefix, 'ipv4');
 }
-privateNetworks.addAddress('::', 'ipv6');
-privateNetworks.addAddress('::1', 'ipv6');
-privateNetworks.addSubnet('fc00::', 7, 'ipv6');
-privateNetworks.addSubnet('fe80::', 10, 'ipv6');
+const publicIpv6 = new BlockList();
+publicIpv6.addSubnet('2000::', 3, 'ipv6');
+/** These have an IPv4 address in them, which can be a private one. */
+const ipv6Tunnels = new BlockList();
+ipv6Tunnels.addSubnet('2001::', 32, 'ipv6');
+ipv6Tunnels.addSubnet('2002::', 16, 'ipv6');
+
+function isPublic({ address, family }: LookupAddress): boolean {
+  if (family === 4) return !privateNetworks.check(address, 'ipv4');
+  return publicIpv6.check(address, 'ipv6') && !ipv6Tunnels.check(address, 'ipv6');
+}
 
 /**
  * The user is not asked before a page is fetched, and a page can tell the model
  * to fetch another one. So it must not reach services on this machine or in the
  * local network.
  */
-async function assertPublic({ protocol, hostname }: URL) {
+async function resolvePublic({ protocol, hostname }: URL): Promise<LookupAddress[]> {
   if (protocol !== 'http:' && protocol !== 'https:') throw new Error('URL must start with http:// or https://');
   const host = hostname.replace(/^\[|\]$/g, '');
   const addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host, { all: true });
-  for (const { address, family } of addresses) {
-    if (privateNetworks.check(address, family === 6 ? 'ipv6' : 'ipv4')) {
-      throw new Error(`${hostname} is in a private network. This tool only fetches public pages.`);
-    }
+  const publicAddresses = addresses.filter(isPublic);
+  if (publicAddresses.length === 0) {
+    throw new Error(`${hostname} is in a private network. This tool only fetches public pages.`);
   }
+  return publicAddresses;
 }
 
-async function fetchPublic(address: string): Promise<Response> {
+/** Connects to `addresses`, because the name could belong to another one when it is looked up again. */
+function get(url: URL, addresses: LookupAddress[], signal: AbortSignal): Promise<http.IncomingMessage> {
+  const options: https.RequestOptions = {
+    signal,
+    headers: {
+      Accept: 'text/html,text/plain,application/xhtml+xml',
+      'Accept-Encoding': 'identity',
+      // Some sites, like Wikipedia, refuse requests without it.
+      'User-Agent': 'node',
+    },
+    lookup: (_host, { all }, callback) => {
+      const [first] = addresses;
+      if (all) callback(null, addresses);
+      else callback(null, first?.address ?? '', first?.family);
+    },
+  };
+  return new Promise((resolve, reject) => {
+    const client = url.protocol === 'https:' ? https : http;
+    client.get(url, options, resolve).on('error', reject);
+  });
+}
+
+async function fetchPublic(address: string): Promise<http.IncomingMessage> {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   let url = new URL(address);
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
-    await assertPublic(url);
-    const response = await fetch(url, {
-      headers: { Accept: 'text/html,text/plain,application/xhtml+xml' },
-      redirect: 'manual',
-      signal,
-    });
-    const location = response.headers.get('location');
-    if (response.status < 300 || response.status >= 400 || !location) return response;
-    await response.body?.cancel();
-    url = new URL(location, url);
+    const response = await get(url, await resolvePublic(url), signal);
+    const { statusCode = 0, headers } = response;
+    if (statusCode < 300 || statusCode >= 400 || !headers.location) return response;
+    response.destroy();
+    url = new URL(headers.location, url);
   }
   throw new Error('The page redirects too often.');
 }
 
-async function readText(response: Response): Promise<string> {
-  const chunks: Uint8Array[] = [];
+async function readText(response: http.IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of response.body ?? []) {
+  for await (const chunk of response as AsyncIterable<Buffer>) {
     size += chunk.length;
     if (size > MAX_BYTES) throw new Error('The page is too large.');
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString('utf8');
-}
-
-export function htmlToText(html: string, format: 'text' | 'markdown'): string {
-  let text = html.replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, '');
-  if (format === 'markdown') {
-    text = text
-      .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, title) => `\n\n${'#'.repeat(Number(level))} ${title}\n\n`)
-      .replace(/<p\b[^>]*>([\s\S]*?)<\/p>/gi, '\n\n$1\n\n')
-      .replace(/<li\b[^>]*>/gi, '\n- ')
-      .replace(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)');
-  }
-  return text
-    .replace(/<[^>]+>/g, '')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
-    .replaceAll('&nbsp;', ' ')
-    // Last, so that `&amp;lt;` becomes `&lt;` and not `<`.
-    .replaceAll('&amp;', '&')
-    .replace(/\n\s*\n\s*\n/g, '\n\n')
-    .trim();
 }
 
 export const webFetchTool = defineTool({
@@ -101,12 +112,15 @@ export const webFetchTool = defineTool({
   }),
   execute: async ({ url, format }) => {
     const response = await fetchPublic(url);
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error(`The server answered with status ${response.status}.`);
+    const status = response.statusCode ?? 0;
+    if (status < 200 || status >= 300) {
+      response.destroy();
+      throw new Error(`The server answered with status ${status}.`);
     }
     const body = await readText(response);
-    const isHtml = /html/i.test(response.headers.get('content-type') ?? 'text/html');
-    return { content: format === 'html' || !isHtml ? body : htmlToText(body, format) };
+    const isHtml = /html/i.test(response.headers['content-type'] ?? 'text/html');
+    const content = format === 'html' || !isHtml ? body : htmlToText(body, format);
+    if (content.length <= MAX_CHARS) return { content };
+    return { content: content.slice(0, MAX_CHARS), truncated: `The page has ${content.length} characters.` };
   },
 });

@@ -56,8 +56,7 @@ function findConflicts(text: string): ConflictBlock[] {
         const incomingLabel = lines[endLine].slice(7).trim() || "Incoming Change";
         
         const conflictFrom = lineOffsets[startLine];
-        const nextLineOffset = endLine + 1 < lines.length ? lineOffsets[endLine + 1] : charOffset;
-        const conflictTo = nextLineOffset;
+        const conflictTo = endLine + 1 < lines.length ? lineOffsets[endLine + 1] : lineOffsets[endLine] + lines[endLine].length;
 
         const currentStart = lineOffsets[startLine + 1];
         const currentEnd = baseStartLine !== undefined ? lineOffsets[baseStartLine] : lineOffsets[separatorLine];

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   deriveSessionPreview,
   generatePlaceholderTitle,
-  isPlaceholderTitle,
 } from "./sessionTitle";
 
 describe("generatePlaceholderTitle", () => {
@@ -21,15 +20,6 @@ describe("generatePlaceholderTitle", () => {
   it("does not always return the same value", () => {
     const seen = new Set(Array.from({ length: 200 }, () => generatePlaceholderTitle()));
     expect(seen.size).toBeGreaterThan(1);
-  });
-});
-
-describe("isPlaceholderTitle", () => {
-  it("separates placeholders from agent-written titles", () => {
-    expect(isPlaceholderTitle("session_0042")).toBe(true);
-    expect(isPlaceholderTitle("Fix auth token refresh")).toBe(false);
-    expect(isPlaceholderTitle(undefined)).toBe(false);
-    expect(isPlaceholderTitle("")).toBe(false);
   });
 });
 

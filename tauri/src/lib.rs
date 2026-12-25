@@ -64,8 +64,6 @@ pub fn run() {
             aurora_commands::agent_file_context,
             aurora_commands::agent_skills,
             aurora_commands::agent_mcp,
-            aurora_commands::agent_get_workspace,
-            aurora_commands::agent_set_workspace,
             aurora_commands::agent_session_title,
             aurora_commands::agent_get_thinking,
             aurora_commands::agent_update_settings,

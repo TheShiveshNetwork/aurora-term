@@ -8,11 +8,14 @@ import {
   writeRow,
 } from "./cache.ts";
 import { fetchReleaseByTag, fetchReleases, type Release } from "./github.ts";
-import { githubPackage, isBundle, isInstaller, isStoredBundle, mirrorAssets } from "./packages.ts";
-import { isHosted, pruneFolder, pruneOtherVersions } from "./storage.ts";
+import { isInstaller, mirrorAssets } from "./packages.ts";
+import { deleteOtherVersions, isHosted } from "./storage.ts";
 
-const LSP_FOLDER = "lsp-bundles";
 const APP_TAG = /^v?(\d+\.\d+\.\d+)$/;
+
+function versionOf(release: Release): string {
+  return release.tag_name.replace(/^v/, "");
+}
 
 export interface StoreTarget {
   repo: string;
@@ -28,10 +31,6 @@ export function parseStoreTarget(repo = "", tag = ""): StoreTarget | null {
   return { repo, tag };
 }
 
-function logFailure(error: unknown) {
-  console.error("aurora-api: could not delete old files:", error);
-}
-
 function describeRelease(release: Release) {
   return {
     url: release.html_url,
@@ -41,39 +40,28 @@ function describeRelease(release: Release) {
   };
 }
 
-async function storeApp(release: Release, mirrored?: Package[]): Promise<ReleaseRow> {
-  const version = release.tag_name.replace(/^v/, "");
-  const packages = await mirrorAssets(version, release.assets.filter(isInstaller), mirrored);
-  const hosted = packages.filter((entry) => isHosted(entry.url));
-  if (hosted.length > 0) await pruneOtherVersions(version).catch(logFailure);
-
-  const primary = hosted.find((entry) => entry.name.toLowerCase().endsWith(".exe")) ?? hosted[0];
-  const row = {
+async function mirrorApp(release: Release, mirrored: Package[]): Promise<ReleaseRow> {
+  const packages = await mirrorAssets(
+    versionOf(release),
+    release.assets.filter(isInstaller),
+    mirrored,
+  );
+  const installer = packages.find(({ name, url }) => /\.exe$/i.test(name) && isHosted(url));
+  return {
     ...describeRelease(release),
-    version,
-    // The app installs this file, so it is only ever one from our bucket.
-    download_url: primary?.url ?? null,
+    version: versionOf(release),
+    // The app downloads and starts this file, so it is only ever one from our bucket.
+    download_url: installer?.url ?? null,
     packages,
   };
-  await writeRow("app_release", row);
-  return row;
 }
 
-async function storeLsp(release: Release): Promise<ReleaseRow> {
-  const stored = await mirrorAssets(LSP_FOLDER, release.assets.filter(isStoredBundle));
-  const hosted = stored.filter((entry) => isHosted(entry.url)).map((entry) => entry.name);
-  if (hosted.length > 0) await pruneFolder(LSP_FOLDER, hosted).catch(logFailure);
-
-  const onGithub = release.assets.filter((asset) => isBundle(asset) && !isStoredBundle(asset));
-  const manifest = release.assets.find((asset) => asset.name === "manifest.json");
-  const row = {
-    ...describeRelease(release),
-    version: null,
-    download_url: manifest?.browser_download_url ?? null,
-    packages: [...stored, ...onGithub.map(githubPackage)],
-  };
-  await writeRow("lsp_release", row);
-  return row;
+async function publishApp(row: ReleaseRow, version: string): Promise<void> {
+  await writeRow("app_release", row);
+  // Only now, as the row before pointed at the files of the old version.
+  await deleteOtherVersions(version).catch((error) =>
+    console.error("aurora-api: could not delete the old versions:", error)
+  );
 }
 
 /** Mirrors an app release again, whether it changed or not. */
@@ -81,7 +69,11 @@ export async function storeAppRelease(target: StoreTarget | null): Promise<Relea
   const release = target
     ? await fetchReleaseByTag(target.repo, target.tag)
     : (await fetchReleases()).find(({ tag_name }) => APP_TAG.test(tag_name));
-  return release ? storeApp(release) : null;
+  if (!release) return null;
+  const row = await mirrorApp(release, []);
+  if (!row.download_url) throw new Error("The Windows installer was not stored");
+  await publishApp(row, versionOf(release));
+  return row;
 }
 
 /** The latest release, from the cache unless that is too old. */
@@ -100,18 +92,28 @@ export async function latestRelease(key: ReleaseKey): Promise<ReleaseRow | null>
 
   if (key === "app_release") {
     const release = releases.find(({ tag_name }) => APP_TAG.test(tag_name));
-    if (!release) return null;
-    const isStored = stored?.version === release.tag_name.replace(/^v/, "");
-    return storeApp(release, isStored ? stored.packages ?? [] : []);
+    if (!release) return stored;
+    const row = await mirrorApp(release, stored?.packages ?? []);
+    // A release appears at GitHub before its installers do.
+    if (!row.download_url) {
+      if (stored) await touchRow(key);
+      return stored;
+    }
+    await publishApp(row, versionOf(release));
+    return row;
   }
 
   const release = releases.find(({ tag_name }) => tag_name.toLowerCase().includes("lsp"));
-  if (!release) return null;
-  if (stored?.published_at && release.published_at) {
-    if (new Date(release.published_at) <= new Date(stored.published_at)) {
-      await touchRow(key);
-      return stored;
-    }
-  }
-  return storeLsp(release);
+  const manifest = release?.assets.find(({ name }) => name === "manifest.json");
+  if (!release || !manifest) return stored;
+  // The manifest has the addresses of the bundles, which are at GitHub.
+  const row = {
+    ...describeRelease(release),
+    version: null,
+    download_url: manifest.browser_download_url,
+    packages: [],
+    mirrored_at: null,
+  };
+  await writeRow(key, row);
+  return row;
 }

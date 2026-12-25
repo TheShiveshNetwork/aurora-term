@@ -2,8 +2,7 @@ import { useBlockStore } from "../../stores/useBlockStore";
 import { useSessionStore } from "../../stores/useSessionStore";
 import { pty } from "../ipc";
 import { getDefaultShellLaunch } from "../shell";
-import { forgetShell, interruptCommand, runCommand, waitForCommand } from "../terminal/commands";
-import { workspaceDirectory } from "../workspace";
+import { forgetShell, interruptCommand, runCommand, shellReady, waitForCommand } from "../terminal/commands";
 
 /** How long the agent waits for a command before it goes on without the result. */
 const COMMAND_TIMEOUT_MS = 30_000;
@@ -11,6 +10,9 @@ const SHOWN_CHARS = 200;
 
 /** Shells without a tab, for agent sessions that do not belong to a terminal. */
 const hiddenShells = new Map<string, Promise<unknown>>();
+
+/** The block of the last command that the current run has started, for each session. */
+const startedBlocks = new Map<string, string>();
 
 interface AgentCommandResult {
   output: string;
@@ -28,12 +30,12 @@ export function isTerminalOccupied(sessionId: string): boolean {
   return useSessionStore.getState().alternateBufferActive[sessionId] ?? false;
 }
 
-async function ensureShell(sessionId: string) {
+async function ensureShell(sessionId: string, cwd: string) {
   if (isTerminal(sessionId)) return;
   let started = hiddenShells.get(sessionId);
   if (!started) {
     const { shell, args, env } = getDefaultShellLaunch();
-    started = pty.spawn(shell, args, env, workspaceDirectory() || undefined, sessionId);
+    started = pty.spawn(shell, args, env, cwd || undefined, sessionId);
     hiddenShells.set(sessionId, started);
     started.catch(() => hiddenShells.delete(sessionId));
   }
@@ -42,20 +44,39 @@ async function ensureShell(sessionId: string) {
 
 /** Ends the hidden shell of a session, if it has one. */
 export function endHiddenShell(sessionId: string) {
+  startedBlocks.delete(sessionId);
   if (!hiddenShells.delete(sessionId)) return;
   pty.kill(sessionId).catch((error) => console.warn("Failed to end the hidden shell of the agent:", error));
   forgetShell(sessionId);
   useBlockStore.getState().forgetSession(sessionId);
 }
 
-export function interruptAgentCommand(sessionId: string) {
-  if (useBlockStore.getState().runningBlockId[sessionId]) interruptCommand(sessionId);
+/**
+ * A command that still runs when the next task starts belongs to the user, so
+ * stopping that task leaves it alone. In a hidden shell, only the agent can end it.
+ */
+export function releaseAgentCommand(sessionId: string) {
+  if (isTerminal(sessionId)) startedBlocks.delete(sessionId);
 }
 
-/** Runs a command in the terminal of the session, or in a hidden shell. */
-export async function runAgentCommand(sessionId: string, command: string): Promise<AgentCommandResult> {
+/** Leaves the commands of the user alone, which can run in the same terminal. */
+export function interruptAgentCommand(sessionId: string) {
+  const started = startedBlocks.get(sessionId);
+  if (started && useBlockStore.getState().runningBlockId[sessionId] === started) interruptCommand(sessionId);
+}
+
+/**
+ * Runs a command in the terminal of the session, or in a hidden shell that
+ * starts in `cwd`. Resolves to null when the run was stopped before.
+ */
+export async function runAgentCommand(
+  sessionId: string,
+  command: string,
+  cwd: string,
+  isCurrent: () => boolean,
+): Promise<AgentCommandResult | null> {
   try {
-    await ensureShell(sessionId);
+    await ensureShell(sessionId, cwd);
   } catch (error) {
     console.warn("Failed to start a hidden shell for the agent:", error);
     return {
@@ -82,11 +103,14 @@ export async function runAgentCommand(sessionId: string, command: string): Promi
     }
   }
 
-  const { output, exitCode } = await waitForCommand(
-    sessionId,
-    await runCommand(sessionId, command),
-    COMMAND_TIMEOUT_MS,
-  );
+  await shellReady(sessionId);
+  // The user can have stopped the run during any of the waits above.
+  if (!isCurrent()) return null;
+
+  const blockId = crypto.randomUUID();
+  startedBlocks.set(sessionId, blockId);
+  await runCommand(sessionId, command, blockId);
+  const { output, exitCode } = await waitForCommand(sessionId, blockId, COMMAND_TIMEOUT_MS);
   if (exitCode !== undefined) return { exitCode, output: shorten(output) };
   return {
     exitCode: 0,

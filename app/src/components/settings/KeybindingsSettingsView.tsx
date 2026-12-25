@@ -76,6 +76,7 @@ export default function KeybindingsSettingsView() {
         {search && (
           <button
             onClick={() => setSearch("")}
+            aria-label="Clear search"
             className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-white/10 transition-colors text-on-surface/35 cursor-pointer"
           >
             <X size={13} />

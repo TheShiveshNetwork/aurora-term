@@ -9,7 +9,7 @@ row level security.
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | `GET` | `/v1/update/latest` | - | **App update check** → `app_release` row (GitHub, cached ~3 h) |
-| `GET` | `/v1/update/lsp` | - | **LSP update check** → `lsp_release` row (GitHub, cached for a week, `version: null`) |
+| `GET` | `/v1/update/lsp` | - | **LSP update check** → `lsp_release` row (GitHub, cached for a day, `version: null`) |
 | `POST` | `/v1/update/store?repo=<owner>/<repo>&tag=<tag>` | Bearer¹ | **CI upload** - mirrors one app release's installers into the public `aurora` Storage bucket and refreshes the `app_release` row |
 
 ¹ Requires `Authorization: Bearer <AURORA_DEPLOY_TOKEN>`, and refuses every request while that secret is not set.
@@ -34,24 +34,18 @@ the direct Supabase bucket link, never a GitHub URL. That is what the desktop
 updater follows, so it must stay redirect-free. It is `null` when no installer
 could be stored.
 
-## LSP bundle storage
+## Language servers
 
-Supabase Storage only holds the LSP bundles that are downloaded most often.
-Mirroring them into the public `aurora` bucket (`lsp-bundles/` path) keeps
-repeated installs off GitHub's rate-limited rolling `lsp-bundles` release,
-while huge, rarely-used bundles stay on GitHub and are fetched on demand.
-
-Which languages are mirrored is configured in `lsp-config.ts`
-(`LSP_EXCLUDED_FROM_STORAGE`) - edit that list to add/remove a language from
-the bucket mirror. Excluded-language bundle URLs in the `lsp_release` row point
-back at GitHub, and so does a bundle that could not be stored.
+`lsp_release` only has the address of `manifest.json` in the rolling
+`lsp-bundles` release. The app reads the addresses of the bundles from there,
+and downloads them from GitHub.
 
 ## Environment
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `SUPABASE_URL` | yes | Supabase project URL |
-| `SUPABASE_SECRET_KEY` | yes | Admin key (bypasses RLS); server-only |
+| `SUPABASE_URL` | set by Supabase | Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | set by Supabase | Admin key (bypasses RLS); server-only |
 | `AURORA_GITHUB_REPO` | no | `owner/repo` fallback when `/v1/update/store` omits `repo` (update endpoints 404 without either source) |
 | `AURORA_GITHUB_TOKEN` | no | Lifts GitHub API rate limits |
 | `AURORA_DEPLOY_TOKEN` | for CI | Guards `POST /v1/update/store` |
@@ -63,7 +57,6 @@ back at GitHub, and so does a bundle that could not be stored.
 supabase login
 supabase link --project-ref <ref>
 supabase db push
-supabase secrets set SUPABASE_URL=... SUPABASE_SECRET_KEY=...
 supabase secrets set AURORA_GITHUB_REPO=owner/repo
 supabase secrets set AURORA_DEPLOY_TOKEN=$(openssl rand -hex 24)
 supabase functions deploy aurora-api --no-verify-jwt

@@ -73,13 +73,16 @@ export function useCommandBar(tab: Tab) {
     /^\/(?:skills|mcp|btw|file)\b/i.test(text) ||
     classifyInput(text, isWindowsPlatform() ? "powershell" : "bash") === "natural-language";
 
-  /** `toAgent` is set when the user chose the agent, and not just pressed Enter. */
-  const submit = async (files: AttachedFile[], toAgent: boolean) => {
+  /**
+   * `toAgent` is set when the user chose the agent, and not just pressed Enter.
+   * Resolves to false when that failed.
+   */
+  const submit = async (files: AttachedFile[], toAgent: boolean): Promise<boolean> => {
     const text = value.trim();
     try {
       if (!text && files.length === 0) {
         if (isTerminal && !toAgent) await pty.write(tab.id, "\r");
-        return;
+        return true;
       }
 
       setValue("");
@@ -91,13 +94,17 @@ export function useCommandBar(tab: Tab) {
           agentType: isTerminal ? "terminal" : "developer",
           cwd,
         });
-        return;
+        return true;
       }
       const command = await withFiles(text, files, cwd);
       nameTabAfterCommand(tab.id, command);
       await runCommand(tab.id, command);
+      return true;
     } catch (error) {
       notifyError(error);
+      // The user can have typed something else since.
+      if (!useAppShellStore.getState().commandInputs[tab.id]) setValue(text);
+      return false;
     }
   };
 

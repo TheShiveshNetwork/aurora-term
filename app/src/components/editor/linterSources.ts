@@ -1,4 +1,4 @@
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { Diagnostic, LintSource } from "@codemirror/lint";
 import type { EditorState } from "@codemirror/state";
 
@@ -113,13 +113,17 @@ function findDuplicateIds(text: string): Diagnostic[] {
     }));
 }
 
+const MAX_PARSE_MS = 200;
+
 /** Problems that the syntax alone shows, for files without a language server. */
 export function findProblems(state: EditorState, extension: string): Diagnostic[] {
   const isHtml = extension === "html" || extension === "htm";
   const problems = isHtml ? findDuplicateIds(state.doc.toString()) : [];
   const rules = RULES[extension] ?? [];
 
-  syntaxTree(state).iterate({
+  // The editor itself only parses until a bit after what is visible.
+  const tree = ensureSyntaxTree(state, state.doc.length, MAX_PARSE_MS) ?? syntaxTree(state);
+  tree.iterate({
     enter: ({ name, type, from, to }) => {
       if (type.isError) {
         // An empty one is only an unfinished token at the cursor.

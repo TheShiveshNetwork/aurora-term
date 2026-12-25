@@ -1,8 +1,13 @@
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import * as http from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import * as https from 'node:https';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setWorkspaceRoot } from '../src/project/workspace';
+import { Readable } from 'node:stream';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { inWorkspace } from '../src/project/workspace';
 import {
   askUserTool,
   globTool,
@@ -18,7 +23,10 @@ import {
 import { compileGlob } from '../src/tools/glob-pattern';
 import { applyPatch } from '../src/tools/patch-file';
 import { withWorkingDirectory } from '../src/tools/shell';
-import { htmlToText } from '../src/tools/web-fetch';
+import { htmlToText } from '../src/tools/html';
+
+vi.mock('node:http', async (load) => ({ ...(await load<typeof http>()), get: vi.fn() }));
+vi.mock('node:https', async (load) => ({ ...(await load<typeof https>()), get: vi.fn() }));
 
 interface ToolLike {
   // The context type of Mastra needs far more than a tool looks at.
@@ -26,7 +34,7 @@ interface ToolLike {
 }
 
 function run(tool: ToolLike, input: object, resumeData?: object) {
-  return tool.execute?.(input as never, { agent: { resumeData } } as never);
+  return inWorkspace(folder, () => tool.execute?.(input as never, { agent: { resumeData } } as never));
 }
 const approved = (result: object = {}) => ({ approved: true, result });
 
@@ -36,7 +44,6 @@ const read = (name: string) => readFileSync(join(folder, name), 'utf8');
 
 beforeEach(() => {
   folder = mkdtempSync(join(homedir(), 'tools-'));
-  setWorkspaceRoot(folder);
   mkdirSync(join(folder, 'src/deep'), { recursive: true });
   mkdirSync(join(folder, 'node_modules'));
   write('index.ts', 'export const greet = 1;');
@@ -44,7 +51,6 @@ beforeEach(() => {
   write('src/deep/view.tsx', 'nothing');
   write('node_modules/lib.ts', 'greet');
 });
-afterEach(() => vi.unstubAllGlobals());
 
 describe('approval', () => {
   it.each([
@@ -56,7 +62,7 @@ describe('approval', () => {
     expect(tool.requireApproval).toBe(true);
     expect(await run(tool, input)).toMatchObject({ success: false });
     expect(await run(tool, input, { approved: false })).toMatchObject({ success: false });
-    expect(await run(tool, input, { approved: true, refusal: 'Why' })).toEqual({ success: false, error: 'Why' });
+    expect(await run(tool, input, { approved: true, refusal: 'Why' })).toEqual({ success: false, refused: true, error: 'Why' });
     expect(read('index.ts')).toContain('greet');
   });
 });
@@ -125,6 +131,14 @@ describe('search', () => {
   });
 });
 
+it('is fast for patterns that hang a RegExp', async () => {
+  write('slow.txt', `${'a'.repeat(60)}!`);
+  expect(await run(grepSearchTool, { pattern: '(a+)+$', include: 'slow.txt' })).toMatchObject({
+    output: 'No matches found',
+  });
+  expect(compileGlob('*a*a*a*a*a*a*a*b').test('a'.repeat(60))).toBe(false);
+});
+
 describe('shell', () => {
   const input = { command: 'ls', explanation: '' };
 
@@ -145,26 +159,56 @@ describe('shell', () => {
 });
 
 describe('web_fetch', () => {
-  const respond = (body: string | null, init: ResponseInit = {}) =>
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, init)));
   const page = 'https://93.184.215.14/';
+  let requests: string[];
+
+  /** Answers every request itself, whatever the address is. */
+  function respond(status: number, headers: Record<string, string>, body = '') {
+    requests = [];
+    const get = (url: URL, _options: object, onResponse: (response: IncomingMessage) => void) => {
+      requests.push(url.href);
+      const response = Object.assign(Readable.from([Buffer.from(body)]), { statusCode: status, headers });
+      onResponse(response as unknown as IncomingMessage);
+      return new EventEmitter();
+    };
+    vi.mocked(http.get).mockImplementation(get as never);
+    vi.mocked(https.get).mockImplementation(get as never);
+  }
 
   it('converts HTML', async () => {
-    respond('<h2>Title</h2><p>A &amp;lt; <a href="/x">b</a></p>', { headers: { 'content-type': 'text/html' } });
+    respond(200, { 'content-type': 'text/html' }, '<h2>Title</h2><p>A &amp;lt; <a class="c" href="/x">b</a></p>');
     expect(await run(webFetchTool, { url: page })).toEqual({ success: true, content: '## Title\n\nA &lt; [b](/x)' });
-    expect(htmlToText('a<script>x</script><style>y</style>', 'text')).toBe('a');
+    expect(htmlToText('a<script>x</script><STYLE>y</STYLE >b', 'text')).toBe('ab');
+    expect(htmlToText('İ'.repeat(20) + '<script>x</script>b', 'text')).toBe('İ'.repeat(20) + 'b');
+    expect(htmlToText('<ul><li>1<li>2</ul><a name="n">c</a> 1 < 2', 'markdown')).toBe('- 1\n- 2c 1 < 2');
+  });
+
+  it('is fast for a broken page', () => {
+    const startedAt = Date.now();
+    for (const part of ['<a ', '<script ', '<script>', '<h1>', '<a href="', '<']) htmlToText(part.repeat(200_000), 'markdown');
+    expect(Date.now() - startedAt).toBeLessThan(3000);
+  });
+
+  it('shortens a long page', async () => {
+    respond(200, { 'content-type': 'text/plain' }, 'x'.repeat(100_000));
+    expect(await run(webFetchTool, { url: page })).toMatchObject({ content: 'x'.repeat(60_000), truncated: expect.any(String) });
   });
 
   it('does not reach this machine or the local network', async () => {
-    respond('secret');
-    const urls = ['http://127.0.0.1:4096/', 'http://localhost/', 'http://[::1]/', 'http://192.168.1.1/', 'http://[::ffff:127.0.0.1]/', 'file:///etc/passwd'];
-    for (const url of urls) expect(await run(webFetchTool, { url }), url).toMatchObject({ success: false });
-    expect(fetch).not.toHaveBeenCalled();
+    respond(200, {}, 'secret');
+    const hosts = [
+      ...['127.0.0.1:4096', 'localhost', '192.168.1.1', '2130706433', '192.0.0.1', '198.18.0.1', '224.0.0.1', '255.255.255.255'],
+      ...['[::1]', '[::ffff:127.0.0.1]', '[64:ff9b::7f00:1]', '[2002:7f00:1::]', '[::7f00:1]', '[::ffff:0:7f00:1]', '[fec0::1]', '[fd00::1]'],
+    ];
+    for (const host of hosts) expect(await run(webFetchTool, { url: `http://${host}/` }), host).toMatchObject({ success: false });
+    expect(await run(webFetchTool, { url: 'file:///etc/passwd' })).toMatchObject({ success: false });
+    expect(requests).toEqual([]);
+    expect(await run(webFetchTool, { url: 'http://[2606:4700::1111]/' })).toMatchObject({ success: true });
   });
 
   it('checks where a page redirects to', async () => {
-    respond(null, { status: 302, headers: { location: 'http://169.254.169.254/latest' } });
+    respond(302, { location: 'http://169.254.169.254/latest' });
     expect(await run(webFetchTool, { url: page })).toMatchObject({ success: false });
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual([page]);
   });
 });

@@ -69,11 +69,14 @@ function toEnvelope(value: unknown): Envelope | null {
   return parsed.success ? parsed.data : null;
 }
 
+/** More objects than an answer has, so that a broken one does not take forever. */
+const MAX_OBJECTS = 1000;
+
 /** Finds the last complete envelope in what a model wrote, which can have prose or a code fence around it. */
 export function findEnvelope(text: string): Envelope | null {
   let found: Envelope | null = null;
   let start = text.indexOf('{');
-  while (start !== -1) {
+  for (let count = 0; start !== -1 && count < MAX_OBJECTS; count++) {
     const end = findObjectEnd(text, start);
     let next = start + 1;
     if (end !== -1) {

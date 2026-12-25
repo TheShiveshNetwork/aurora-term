@@ -76,6 +76,7 @@ export function AgentPromptInput({
               <span className="max-w-[150px] truncate">{file.name}</span>
               <button
                 onClick={() => onRemoveFile(idx)}
+                aria-label={`Remove ${file.name}`}
                 className="p-0.5 rounded-full hover:bg-white/10 text-white/40 hover:text-white/80 transition-colors cursor-pointer"
               >
                 <X size={10} />
@@ -102,6 +103,7 @@ export function AgentPromptInput({
             <Tooltip text="Attach file">
               <button
                 onClick={onAttachClick}
+                aria-label="Attach file"
                 disabled={isLoading}
                 className="flex items-center justify-center w-[34px] h-[34px] hover:bg-white/[0.06] border border-transparent hover:border-white/[0.10] rounded-lg text-[rgba(255,255,255,0.55)] cursor-pointer transition-all duration-150 disabled:opacity-30 disabled:cursor-not-allowed"
               >
@@ -154,6 +156,7 @@ export function AgentPromptInput({
             <Tooltip text={isListening ? "Listening... Click to stop" : "Voice Input"}>
               <button
                 onClick={toggleListening}
+                aria-label={isListening ? "Stop listening" : "Voice input"}
                 className={`flex items-center justify-center w-8 h-8 border-none rounded-md cursor-pointer transition-colors duration-150 ${isListening
                   ? "bg-red-500/15 text-red-400 border border-red-500/20"
                   : "bg-transparent text-[rgba(255,255,255,0.32)] hover:text-[rgba(255,255,255,0.65)]"
@@ -177,6 +180,7 @@ export function AgentPromptInput({
               <Tooltip text="Send to Agent">
                 <button
                   onClick={onSubmit}
+                  aria-label="Send to agent"
                   disabled={!value.trim() || isLoading}
                   className="flex items-center justify-center w-9 h-9 bg-[#4F8CFF] border-none rounded-lg cursor-pointer shrink-0 transition-all duration-150 hover:bg-[#3A7AEE] disabled:opacity-50 disabled:cursor-not-allowed"
                 >

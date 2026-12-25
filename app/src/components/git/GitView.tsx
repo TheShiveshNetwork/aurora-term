@@ -35,6 +35,7 @@ export function GitView({ cwd }: { cwd: string }) {
   const selection = useBranchSelection(cwd, branches ?? []);
 
   const [commitMessage, setCommitMessage] = useState("");
+  const [isCommitting, setIsCommitting] = useState(false);
   const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null);
   const [branchDialog, setBranchDialog] = useState<BranchDialogRequest | null>(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
@@ -50,10 +51,13 @@ export function GitView({ cwd }: { cwd: string }) {
   const changed = useMemo(() => status?.filter(hasUnstagedChanges) ?? null, [status]);
   const current = branches?.find((branch) => branch.current);
   const currentBranch = current?.name ?? "HEAD";
-  const canCommit = commitMessage.trim() !== "" && Boolean(staged?.length);
+  const canCommit = !isCommitting && commitMessage.trim() !== "" && Boolean(staged?.length);
 
   const commit = async () => {
-    if (canCommit && (await actions.commit(commitMessage.trim()))) setCommitMessage("");
+    if (!canCommit) return;
+    setIsCommitting(true);
+    if (await actions.commit(commitMessage.trim())) setCommitMessage("");
+    setIsCommitting(false);
   };
 
   const discard = () => {

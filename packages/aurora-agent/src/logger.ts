@@ -54,10 +54,6 @@ class Logger {
     return new Logger({ ...this.context, ...context });
   }
 
-  debug(message: string, context?: Context) {
-    this.write('debug', message, context);
-  }
-
   info(message: string, context?: Context) {
     this.write('info', message, context);
   }

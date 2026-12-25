@@ -1,24 +1,12 @@
 import type { Package } from "./cache.ts";
 import { MAX_ASSET_BYTES } from "./config.ts";
 import { type Asset, downloadAsset } from "./github.ts";
-import { LSP_EXCLUDED_FROM_STORAGE } from "./lsp-config.ts";
 import { ensureBucket, isHosted, uploadFile } from "./storage.ts";
 
 const INSTALLER = /\.(exe|msi|dmg|app\.tar\.gz|appimage|deb|rpm)$/i;
-const NOT_A_BUNDLE = /^manifest\.json$|^source code|\.(sha256|sha512|sig|asc)$/i;
 
 export function isInstaller(asset: Asset): boolean {
   return INSTALLER.test(asset.name);
-}
-
-export function isBundle(asset: Asset): boolean {
-  return !NOT_A_BUNDLE.test(asset.name);
-}
-
-/** Bundles are named `<language>-<version>-<platform>.<ext>`. */
-export function isStoredBundle(asset: Asset): boolean {
-  const language = asset.name.toLowerCase().split("-")[0];
-  return isBundle(asset) && !LSP_EXCLUDED_FROM_STORAGE.includes(language);
 }
 
 function architecture(name: string): string {
@@ -37,7 +25,7 @@ function safeName(name: string): string {
 }
 
 /** A package that is downloaded from GitHub. */
-export function githubPackage(asset: Asset): Package {
+function githubPackage(asset: Asset): Package {
   const name = safeName(asset.name);
   return { name, arch: architecture(name), size: asset.size, url: asset.browser_download_url };
 }
@@ -71,9 +59,10 @@ export async function mirrorAssets(
   const packages: Package[] = [];
   // One at a time, because each is held in memory.
   for (const asset of assets) {
-    const { name } = githubPackage(asset);
+    const source = githubPackage(asset);
     const existing = mirrored.find(
-      (entry) => entry.name === name && entry.size === asset.size && isHosted(entry.url),
+      ({ name, size, url }) =>
+        size === asset.size && isHosted(url) && url.endsWith(`/${folder}/${source.name}`) && name === source.name,
     );
     packages.push(existing ?? (await mirrorAsset(folder, asset)));
   }

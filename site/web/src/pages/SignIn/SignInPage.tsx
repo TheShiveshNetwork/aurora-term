@@ -1,21 +1,20 @@
 import { Loader2 } from "lucide-react";
 import { useState } from "react";
-import { startOAuth } from "../../lib/aurora";
-import { Button, Container, GithubIcon } from "../../components/ui";
+import { startSignIn } from "../../lib/aurora";
+import { Container, GithubIcon } from "../../components/ui";
 
 export default function SignInPage() {
-  const [busy, setBusy] = useState<null | "github">(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function go(provider: "github") {
-    setBusy(provider);
+  async function signIn() {
+    setBusy(true);
     setError(null);
     try {
-      const url = await startOAuth(provider);
-      location.href = url;
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(null);
+      location.href = await startSignIn();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      setBusy(false);
     }
   }
 
@@ -35,11 +34,12 @@ export default function SignInPage() {
 
           <div className="z-99 mt-6 flex flex-col gap-3">
             <button
-              onClick={() => go("github")}
-              disabled={busy !== null}
+              type="button"
+              onClick={signIn}
+              disabled={busy}
               className="flex items-center justify-center gap-2.5 rounded-full border border-outline bg-surface px-5 py-3 text-[14px] font-medium transition-colors hover:border-primary/50 disabled:opacity-60"
             >
-              {busy === "github" ? <Loader2 size={16} className="animate-spin" /> : <GithubIcon />}
+              {busy ? <Loader2 size={16} className="animate-spin" /> : <GithubIcon />}
               Continue with GitHub
             </button>
           </div>

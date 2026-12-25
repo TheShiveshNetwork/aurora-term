@@ -208,6 +208,7 @@ export function SearchPanel({ view, onClose, initialFindText = "", searchPanelCo
         </span>
         <button
           onClick={goPrev}
+          title="Previous match"
           disabled={!findText}
           className="p-1 rounded hover:bg-white/8 text-white/45 hover:text-white/80 disabled:opacity-20 disabled:cursor-default"
         >
@@ -215,6 +216,7 @@ export function SearchPanel({ view, onClose, initialFindText = "", searchPanelCo
         </button>
         <button
           onClick={goNext}
+          title="Next match"
           disabled={!findText}
           className="p-1 rounded hover:bg-white/8 text-white/45 hover:text-white/80 disabled:opacity-20 disabled:cursor-default"
         >

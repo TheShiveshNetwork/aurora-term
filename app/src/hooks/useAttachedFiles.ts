@@ -7,13 +7,15 @@ import { notifyError } from "../lib/notify";
 export function useAttachedFiles() {
   const [files, setFiles] = useState<AttachedFile[]>([]);
 
+  const append = (added: AttachedFile[]) =>
+    setFiles((current) => [
+      ...current,
+      ...added.filter((file) => !current.some((other) => other.path === file.path)),
+    ]);
+
   const add = async (paths: string[]) => {
     try {
-      const added = await Promise.all(paths.map(readAttachment));
-      setFiles((current) => [
-        ...current,
-        ...added.filter((file) => !current.some((other) => other.path === file.path)),
-      ]);
+      append(await Promise.all(paths.map(readAttachment)));
     } catch (error) {
       notifyError(error);
     }
@@ -31,6 +33,8 @@ export function useAttachedFiles() {
   return {
     files,
     add,
+    /** Puts back files whose message could not be sent. */
+    restore: append,
     pick,
     remove: (index: number) => setFiles((current) => current.filter((_, i) => i !== index)),
     clear: () => setFiles([]),

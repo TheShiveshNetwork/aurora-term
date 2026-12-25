@@ -39,16 +39,8 @@ function scrollToHash(hash: string) {
   attempt();
 }
 
-export function ScrollManager({ pathname = "" }: { pathname?: string }) {
-  useEffect(() => {
-    const hash = window.location.hash;
-    if (hash) {
-      scrollToHash(hash);
-    } else {
-      scrollToTop();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pathname]);
-
+/** Scrolls to the target of the URL after each navigation, which `visit` counts. */
+export function ScrollManager({ visit }: { visit: number }) {
+  useEffect(() => scrollToHash(window.location.hash), [visit]);
   return null;
 }

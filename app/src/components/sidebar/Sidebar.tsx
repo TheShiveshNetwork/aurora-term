@@ -9,7 +9,7 @@ import { GitTree, type GitTreeHandle } from "../git/GitTree";
 import { NewTabButton } from "../tabs/NewTabButton";
 import { ResizeHandle } from "../ui/ResizeHandle";
 import { CollapsibleSection } from "./CollapsibleSection";
-import { ExplorerSection } from "./explorer/ExplorerSection";
+import { ExplorerSection, type FileClipboard } from "./explorer/ExplorerSection";
 import { FileOutline } from "./FileOutline";
 import { FileTimeline } from "./FileTimeline";
 import { OpenTabs } from "./OpenTabs";
@@ -32,6 +32,8 @@ export function Sidebar({ collapsed, root, gitRoot, activeFilePath }: SidebarPro
   const gitTreeRef = useRef<GitTreeHandle>(null);
 
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  // Here, because the explorer goes away while the search is open.
+  const [clipboard, setClipboard] = useState<FileClipboard | null>(null);
   const sectionVisibility = useAppShellStore((state) => state.sectionVisibility);
   const isTerminalActive = useSessionStore(
     (state) => state.tabs.find((tab) => tab.id === state.activeTabId)?.type === "terminal",
@@ -77,6 +79,8 @@ export function Sidebar({ collapsed, root, gitRoot, activeFilePath }: SidebarPro
                 root={root}
                 activeFilePath={activeFilePath}
                 layout={layoutOf("folders")}
+                clipboard={clipboard}
+                onClipboardChange={setClipboard}
                 onOpenFile={openFile}
               />
             )}

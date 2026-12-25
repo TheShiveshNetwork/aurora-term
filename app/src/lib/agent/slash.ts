@@ -1,5 +1,6 @@
 import { errorMessage } from "../errors";
 import { type AgentMcpInfo, type AgentSkillInfo, system } from "../ipc";
+import { workspaceDirectory } from "../workspace";
 
 interface SlashOutcome {
   handled: boolean;
@@ -39,7 +40,7 @@ async function runSideQuestion(question: string, { model, isTaskRunning }: Slash
   if (!question) return { assistantMessage: "Usage: /btw <message>" };
   if (!isTaskRunning) return { goal: question };
   // It does not end up in the thread of the task that runs.
-  const { status, message } = await system.agentBtw(question, model);
+  const { status, message } = await system.agentBtw(question, workspaceDirectory(), model);
   return { assistantMessage: message || (status === "completed" ? "OK" : "BTW request failed.") };
 }
 

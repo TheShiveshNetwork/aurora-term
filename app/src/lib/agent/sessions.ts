@@ -35,15 +35,6 @@ function fromPersistedState(raw: string): SessionAgentState | null {
   }
 }
 
-/**
- * A session earns a row once it has said something. An untouched draft chat is
- * not history, so it stays in memory only until the first message arrives.
- */
-function isPersistableSession(state: SessionAgentState): boolean {
-  if (!state.isAgentViewSession) return false;
-  return state.chatHistory.length > 0 || !!state.title || !!state.originalGoal;
-}
-
 function toMessageRecords(sessionId: string, chatHistory: ChatMessage[]): AgentMessageRecord[] {
   return chatHistory.map((msg, seq) => ({
     id: msg.id,
@@ -163,7 +154,7 @@ class AgentSessionRepository {
   /** Once a session has a row it is mirrored, also when its chat is cleared. */
   private shouldMirror(id: string, state: SessionAgentState): boolean {
     if (!state.isAgentViewSession) return false;
-    return this.owners.has(id) || (this.projectId !== null && isPersistableSession(state));
+    return this.owners.has(id) || this.projectId !== null;
   }
 
   private schedule(slot: Slot, id: string, delay: number) {

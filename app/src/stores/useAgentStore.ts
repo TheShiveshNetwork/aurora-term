@@ -76,6 +76,8 @@ export interface SessionAgentState {
   /** The run that is in progress, or the last one. */
   taskId: string | null;
   originalGoal: string;
+  /** The folder that was open when the run started. Its relative paths belong to it. */
+  workspace: string;
   status: "idle" | "planning" | "executing" | "paused" | "completed" | "error";
   queue: AgentCommand[];
   stepCount: number;
@@ -107,6 +109,7 @@ export interface SessionAgentState {
 export const DEFAULT_SESSION_STATE: SessionAgentState = {
   taskId: null,
   originalGoal: "",
+  workspace: "",
   status: "idle",
   queue: [],
   stepCount: 0,
@@ -128,7 +131,7 @@ export function isRunActive(status: SessionAgentState["status"]): boolean {
 interface AgentStore {
   sessions: Record<string, SessionAgentState>;
 
-  startTask: (sessionId: string, task: { id: string; goal: string; agentType: AgentType; model?: string }) => void;
+  startTask: (sessionId: string, task: { id: string; goal: string; agentType: AgentType; model?: string; workspace: string }) => void;
   setStatus: (sessionId: string, status: SessionAgentState["status"]) => void;
   completeTask: (sessionId: string, message: string) => void;
   failTask: (sessionId: string, message: string) => void;
@@ -295,10 +298,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     });
   },
 
-  startTask: (sessionId, { id, goal, agentType, model }) =>
+  startTask: (sessionId, { id, goal, agentType, model, workspace }) =>
     updateSession(set, sessionId, (previous) => ({
       taskId: id,
       originalGoal: goal,
+      workspace,
       agentType,
       model: model ?? previous.model,
       status: "executing",

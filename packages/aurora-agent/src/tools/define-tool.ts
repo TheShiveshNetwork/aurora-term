@@ -33,7 +33,7 @@ export function defineTool<Input extends z.ZodTypeAny>(definition: ToolDefinitio
     requireApproval: needsApproval,
     execute: async (input: z.output<Input>, context) => {
       const approval = approvalSchema.safeParse(context?.agent?.resumeData).data;
-      if (approval?.refusal) return { success: false, error: approval.refusal };
+      if (approval?.refusal) return { success: false, refused: true, error: approval.refusal };
       if (needsApproval && !approval) return { success: false, error: 'The user has not approved this call.' };
       try {
         return { success: true, ...(await execute(input, approval?.result)) };

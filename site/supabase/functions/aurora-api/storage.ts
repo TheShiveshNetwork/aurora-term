@@ -45,21 +45,19 @@ async function listFolder(folder: string): Promise<string[]> {
   return entries.map((entry) => entry.name);
 }
 
-/** Deletes the files of a folder that `keep` does not name. */
-export async function pruneFolder(folder: string, keep: string[] = []): Promise<void> {
+async function deleteFolder(folder: string): Promise<void> {
   const names = await listFolder(folder);
-  const obsolete = names.filter((name) => !keep.includes(name));
-  if (obsolete.length === 0) return;
+  if (names.length === 0) return;
   await callSupabase(`/storage/v1/object/${BUCKET}`, {
     method: "DELETE",
-    body: JSON.stringify({ prefixes: obsolete.map((name) => `${folder}/${name}`) }),
+    body: JSON.stringify({ prefixes: names.map((name) => `${folder}/${name}`) }),
   });
-  console.log(`aurora-api: deleted ${obsolete.length} files of ${folder}`);
+  console.log(`aurora-api: deleted ${names.length} files of ${folder}`);
 }
 
 /** Deletes the folders of all other app versions, as the bucket is small. */
-export async function pruneOtherVersions(version: string): Promise<void> {
+export async function deleteOtherVersions(version: string): Promise<void> {
   for (const name of await listFolder("")) {
-    if (/^\d+\.\d+\.\d+$/.test(name) && name !== version) await pruneFolder(name);
+    if (/^\d+\.\d+\.\d+$/.test(name) && name !== version) await deleteFolder(name);
   }
 }

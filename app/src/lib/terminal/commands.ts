@@ -44,7 +44,7 @@ export function forgetShell(sessionId: string) {
  * Waits for the first prompt. It would otherwise count as the end of a command
  * that was sent before.
  */
-function shellReady(sessionId: string): Promise<void> {
+export function shellReady(sessionId: string): Promise<void> {
   const shell = getShell(sessionId);
   if (shell.ready) return Promise.resolve();
   return new Promise((resolve) => {
@@ -56,11 +56,10 @@ function shellReady(sessionId: string): Promise<void> {
   });
 }
 
-/** Types a command into a terminal. Resolves to the id of its block once it is sent. */
-export async function runCommand(sessionId: string, command: string): Promise<string> {
+/** Types a command into a terminal. Resolves once it is sent. `id` is the one of its block. */
+export async function runCommand(sessionId: string, command: string, id = uuidv4()): Promise<void> {
   await shellReady(sessionId);
 
-  const id = uuidv4();
   useBlockStore.getState().startBlock(sessionId, {
     id,
     session_id: sessionId,
@@ -73,7 +72,6 @@ export async function runCommand(sessionId: string, command: string): Promise<st
 
   try {
     await pty.write(sessionId, `${command}\r`);
-    return id;
   } catch (error) {
     useBlockStore.getState().finishBlock(sessionId, "error");
     useSessionStore.getState().setSessionBusy(sessionId, false);

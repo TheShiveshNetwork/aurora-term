@@ -6,7 +6,7 @@ use aurora_sidecar::api::{
     ApproveToolRequest, BtwRequest, BtwResponse, DeclineToolRequest, FileContextRequest,
     FileContextResponse, InlineCompletion, McpInfo, ResourceList, SessionTitleRequest,
     SessionTitleResponse, SkillInfo, StepRequest, StepResponse, TranscribeRequest,
-    TranscribeResponse, WorkspaceInfo,
+    TranscribeResponse,
 };
 use serde_json::{json, Value};
 use tauri::{command, State};
@@ -96,9 +96,14 @@ pub async fn ai_inline_complete(
     state: State<'_, AppState>,
     context_before: String,
     language: String,
+    workspace: Option<String>,
 ) -> Result<InlineCompletion, AppError> {
     let client = state.sidecar.client().await?;
-    let body = json!({ "context_before": context_before, "language": language });
+    let body = json!({
+        "context_before": context_before,
+        "language": language,
+        "workspace": workspace,
+    });
     client
         .post(&["api", "inline-complete"], &body, GENERATION_TIMEOUT)
         .await
@@ -151,23 +156,6 @@ pub async fn agent_mcp(
 fn project_query(cwd: &Option<String>) -> Vec<(&'static str, &str)> {
     let cwd = cwd.as_deref().map(str::trim).filter(|cwd| !cwd.is_empty());
     cwd.map(|cwd| ("cwd", cwd)).into_iter().collect()
-}
-
-/// The folder against which the agent resolves relative paths.
-#[command]
-pub async fn agent_get_workspace(state: State<'_, AppState>) -> Result<WorkspaceInfo, AppError> {
-    let client = state.sidecar.client().await?;
-    client.get(&["api", "workspace"], &[], UPDATE_TIMEOUT).await
-}
-
-#[command]
-pub async fn agent_set_workspace(state: State<'_, AppState>, cwd: String) -> Result<(), AppError> {
-    let client = state.sidecar.client().await?;
-    let body = json!({ "cwd": cwd });
-    client
-        .post::<Value>(&["api", "workspace"], &body, UPDATE_TIMEOUT)
-        .await
-        .map(drop)
 }
 
 #[command]
