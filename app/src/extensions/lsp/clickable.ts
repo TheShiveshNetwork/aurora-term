@@ -1,5 +1,5 @@
-import { EditorView, Decoration, DecorationSet } from "@codemirror/view";
-import { StateField, StateEffect, EditorState, Extension } from "@codemirror/state";
+import { EditorView, Decoration } from "@codemirror/view";
+import { StateField, StateEffect, type EditorState, type Extension } from "@codemirror/state";
 
 // Shows the familiar "Ctrl/Cmd-hover = clickable" affordance: while the
 // modifier is held, the word under the pointer is underlined and the cursor
@@ -20,9 +20,9 @@ function wordAt(state: EditorState, pos: number): { from: number; to: number } |
   const text = line.text;
   let start = pos - line.from;
   let end = start;
-  const isWord = (ch: string) => ch !== "" && /[\p{L}\p{N}_$]/u.test(ch);
-  while (start > 0 && isWord(text[start - 1])) start--;
-  while (end < text.length && isWord(text[end])) end++;
+  const isWord = (index: number) => /[\p{L}\p{N}_$]/u.test(text.charAt(index));
+  while (start > 0 && isWord(start - 1)) start--;
+  while (end < text.length && isWord(end)) end++;
   if (start === end) return null;
   return { from: line.from + start, to: line.from + end };
 }

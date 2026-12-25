@@ -1,4 +1,4 @@
-import { type Extension, StateField } from "@codemirror/state";
+import { type EditorState, type Extension, type Range, StateField } from "@codemirror/state";
 import { EditorView, Decoration, type DecorationSet, WidgetType } from "@codemirror/view";
 
 interface ConflictBlock {
@@ -165,10 +165,10 @@ class ConflictActionsWidget extends WidgetType {
   }
 }
 
-function buildConflictDecorations(state: any): DecorationSet {
+function buildConflictDecorations(state: EditorState): DecorationSet {
   const text = state.doc.toString();
   const conflicts = findConflicts(text);
-  const deco: any[] = [];
+  const deco: Range<Decoration>[] = [];
 
   for (const c of conflicts) {
     deco.push(
@@ -220,7 +220,7 @@ function buildConflictDecorations(state: any): DecorationSet {
   return Decoration.set(deco, true);
 }
 
-export const mergeConflictField = StateField.define<DecorationSet>({
+const mergeConflictField = StateField.define<DecorationSet>({
   create(state) {
     return buildConflictDecorations(state);
   },
@@ -233,7 +233,7 @@ export const mergeConflictField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-export const mergeConflictTheme = EditorView.baseTheme({
+const mergeConflictTheme = EditorView.baseTheme({
   ".cm-merge-conflict-actions": {
     display: "flex",
     alignItems: "center",

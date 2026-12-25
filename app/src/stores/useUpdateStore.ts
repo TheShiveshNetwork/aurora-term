@@ -1,99 +1,70 @@
-import { create } from "zustand";
-import { update, UpdateInfo } from "../lib/ipc";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { create } from "zustand";
+import { type UpdateInfo, update } from "../lib/ipc";
+import { notifyError } from "../lib/notify";
 
-const MIN_INTERVAL_MS = 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
 interface UpdateStore {
   info: UpdateInfo | null;
   checking: boolean;
   installing: boolean;
-  installError: string | null;
-  /** Begin (or restart) background update checking. Returns a stop function. */
-  start: (enabled: boolean) => () => void;
+  /** Checks now and then every few hours, until the returned function is called. */
+  start: (intervalHours: number) => () => void;
   refresh: () => Promise<void>;
   dismiss: () => Promise<void>;
-  /** Download and run the installer from the release cache; falls back to
-   *  opening the release URL if the artifact can't be fetched/run. */
+  /** Runs the installer, or opens the release page when that fails. */
   install: () => Promise<void>;
   openRelease: () => void;
 }
 
-export const useUpdateStore = create<UpdateStore>((set, get) => {
-  let seq = 0;
-  let timer: ReturnType<typeof setInterval> | null = null;
+export const useUpdateStore = create<UpdateStore>((set, get) => ({
+  info: null,
+  checking: false,
+  installing: false,
 
-  const refresh = async () => {
-    const id = ++seq;
+  start: (intervalHours) => {
+    void get().refresh();
+    const timer = setInterval(() => void get().refresh(), Math.max(1, intervalHours) * HOUR_MS);
+    return () => clearInterval(timer);
+  },
+
+  refresh: async () => {
+    if (get().checking) return;
     set({ checking: true });
     try {
-      const result = await update.check();
-      if (id === seq) set({ info: result });
-    } catch {
-      // Keep the previous result on transient failures.
-    } finally {
-      if (id === seq) set({ checking: false });
+      set({ info: await update.check() });
+    } catch (error) {
+      // Being offline is normal, and the next check can still succeed.
+      console.warn("Failed to check for updates:", error);
     }
-  };
+    set({ checking: false });
+  },
 
-  const dismiss = async () => {
-    const info = get().info;
-    if (!info || !info.available) return;
-    await update.dismiss(info.latest_version);
-    set((s) => (s.info ? { info: { ...s.info, available: false, dismissed: true } } : s));
-  };
+  dismiss: async () => {
+    const { info } = get();
+    if (!info?.available) return;
+    try {
+      await update.dismiss(info.latest_version);
+      set({ info: { ...info, available: false, dismissed: true } });
+    } catch (error) {
+      notifyError(error);
+    }
+  },
 
-  const openRelease = () => {
-    const url = get().info?.url;
-    if (url) openUrl(url).catch(() => {});
-  };
-
-  const install = async () => {
-    set({ installing: true, installError: null });
+  install: async () => {
+    set({ installing: true });
     try {
       await update.install();
-    } catch (e: any) {
-      // Defensive fallback: if we couldn't fetch/run the installer artifact
-      // (e.g. the URL points at a release page rather than a direct asset),
-      // open the release URL so the user can install manually.
-      const url = get().info?.url;
-      if (url) openUrl(url).catch(() => {});
-      set({ installError: String(e?.message ?? e) });
-    } finally {
-      set({ installing: false });
+    } catch (error) {
+      notifyError(error);
+      get().openRelease();
     }
-  };
+    set({ installing: false });
+  },
 
-  const start = (enabled: boolean) => {
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    }
-    seq++;
-    if (!enabled) {
-      set({ info: null, checking: false });
-      return () => {};
-    }
-    refresh();
-    timer = setInterval(refresh, MIN_INTERVAL_MS);
-    return () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-      seq++;
-    };
-  };
-
-  return {
-    info: null,
-    checking: false,
-    installing: false,
-    installError: null,
-    start,
-    refresh,
-    dismiss,
-    install,
-    openRelease,
-  };
-});
+  openRelease: () => {
+    const url = get().info?.url;
+    if (url) openUrl(url).catch(notifyError);
+  },
+}));

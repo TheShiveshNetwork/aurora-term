@@ -1,70 +1,49 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Plus, MessageSquare, MoreHorizontal } from "lucide-react";
 import { MenuView, MenuViewItem } from "../ui/MenuView";
 import { IconButton } from "../ui/IconButton";
-import { TextShimmer } from "../prompt-kit/text-shimmer";
-import { groupSessionsByRecency } from "../../lib/sessionGroups";
-import { UNTITLED_SESSION } from "../../lib/sessionTitle";
-
-export interface AgentSessionRow {
-  id: string;
-  title?: string;
-  /** True while the agent is replacing the placeholder with a real name. */
-  isNaming?: boolean;
-  updatedAt?: number;
-}
+import { ResizeHandle } from "../ui/ResizeHandle";
+import { TextShimmer } from "../chat/TextShimmer";
+import { useDragResize } from "../../hooks/useDragResize";
+import { groupSessionsByRecency } from "../../lib/agent/sessionGroups";
+import { UNTITLED_SESSION } from "../../lib/agent/sessionTitle";
+import { type SessionAgentState, useAgentStore } from "../../stores/useAgentStore";
+import { SessionTitleInput } from "./SessionTitleInput";
 
 interface AgentLeftPanelProps {
-  leftWidth: number;
-  onLeftDragHandleMouseDown: (e: React.MouseEvent) => void;
-  handleNewSession: () => void;
-  agentSessions: AgentSessionRow[];
-  targetSessionId: string | null;
-  setActiveAgentSessionId: (id: string | null) => void;
-  deleteAgentSession: (id: string) => void;
-  renameAgentSession: (id: string, title: string) => void;
+  activeSessionId: string | null;
+  /** Without an id it shows the start screen for a new session. */
+  onOpen: (id: string | null) => void;
+  onRename: (id: string, title: string) => void;
+  onDelete: (id: string) => void;
 }
 
-export function AgentLeftPanel({
-  leftWidth,
-  onLeftDragHandleMouseDown,
-  handleNewSession,
-  agentSessions,
-  targetSessionId,
-  setActiveAgentSessionId,
-  deleteAgentSession,
-  renameAgentSession,
-}: AgentLeftPanelProps) {
-  const [activeMenuSessionId, setActiveMenuSessionId] = useState<string | null>(null);
+export function AgentLeftPanel({ activeSessionId, onOpen, onRename, onDelete }: AgentLeftPanelProps) {
+  const sessions = useAgentStore((state) => state.sessions);
+  const { size, onMouseDown } = useDragResize({ edge: "right", min: 200, max: 450, initial: 240 });
+  const [menuSessionId, setMenuSessionId] = useState<string | null>(null);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
-  const [tempSessionTitle, setTempSessionTitle] = useState("");
 
+  // By creation time, because `updatedAt` changes with the progress of a run and
+  // would reorder the list.
   const groups = useMemo(
-    () => groupSessionsByRecency(agentSessions, (s) => s.updatedAt ?? Date.now()),
-    [agentSessions],
+    () =>
+      groupSessionsByRecency(
+        Object.entries(sessions).filter(([, session]) => session.isAgentViewSession),
+        ([, session]) => session.createdAt ?? session.updatedAt ?? 0,
+      ),
+    [sessions],
   );
 
-  const saveRename = (sessionId: string) => {
-    if (tempSessionTitle.trim()) {
-      renameAgentSession(sessionId, tempSessionTitle.trim());
-    }
-    setEditingSessionId(null);
-  };
-
-  const startRename = (session: AgentSessionRow) => {
-    setActiveMenuSessionId(null);
-    setEditingSessionId(session.id);
-    setTempSessionTitle(session.title || "");
-  };
-
-  const renderSession = (s: AgentSessionRow) => {
-    const isActive = s.id === targetSessionId;
-    const isEditing = s.id === editingSessionId;
+  const renderSession = ([id, session]: [string, SessionAgentState]) => {
+    const isActive = id === activeSessionId;
+    const isEditing = id === editingSessionId;
+    const title = session.title || UNTITLED_SESSION;
 
     return (
       <div
-        key={s.id}
-        onClick={() => !isEditing && setActiveAgentSessionId(s.id)}
+        key={id}
+        onClick={() => !isEditing && onOpen(id)}
         className={`group flex items-center justify-between pl-2 pr-1 py-1 rounded-sm text-xs hover:bg-white/[0.04] text-white/70 hover:text-white transition-all cursor-pointer border ${
           isActive
             ? "bg-white/[0.06] text-white font-medium border-white/[0.04]"
@@ -72,68 +51,60 @@ export function AgentLeftPanel({
         }`}
       >
         {isEditing ? (
-          <input
-            type="text"
-            className="bg-white/5 border border-white/10 rounded px-1.5 py-0.5 text-xs text-white focus:outline-none focus:border-primary font-medium w-full"
-            value={tempSessionTitle}
-            onChange={(e) => setTempSessionTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                saveRename(s.id);
-              } else if (e.key === "Escape") {
-                setEditingSessionId(null);
-              }
-            }}
-            onBlur={() => saveRename(s.id)}
-            onClick={(e) => e.stopPropagation()}
-            autoFocus
+          <SessionTitleInput
+            title={title}
+            onRename={(next) => onRename(id, next)}
+            onDone={() => setEditingSessionId(null)}
+            className="px-1.5 w-full"
           />
         ) : (
           <>
             <div className="flex items-center gap-1.5 min-w-0">
               <MessageSquare size={11} className="shrink-0 opacity-40" />
-              {s.isNaming ? (
-                // The placeholder stays readable while it shimmers, so the row is
-                // never blank and the user can see it is about to be renamed.
-                <TextShimmer className="truncate text-[11px] text-white/40">
-                  {s.title || UNTITLED_SESSION}
-                </TextShimmer>
+              {session.titlePending ? (
+                <TextShimmer className="truncate text-[11px] text-white/40">{title}</TextShimmer>
               ) : (
-                <span className="truncate">{s.title || UNTITLED_SESSION}</span>
+                <span className="truncate">{title}</span>
               )}
             </div>
 
             <div className="relative">
               <IconButton
-                icon={<MoreHorizontal size={12} />}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setActiveMenuSessionId(activeMenuSessionId === s.id ? null : s.id);
+                  setMenuSessionId(menuSessionId === id ? null : id);
                 }}
-                tooltip="Session Actions"
-                size="sm"
-                variant="ghost"
-              />
+                title="Session Actions"
+              >
+                <MoreHorizontal size={12} />
+              </IconButton>
 
               <MenuView
-                open={activeMenuSessionId === s.id}
-                onClose={() => setActiveMenuSessionId(null)}
+                open={menuSessionId === id}
+                onClose={() => setMenuSessionId(null)}
                 className="absolute right-0 mt-1 w-40 z-[999]"
                 style={{ pointerEvents: "auto" }}
               >
                 <MenuViewItem
                   onClick={() => {
-                    setActiveMenuSessionId(null);
-                    setActiveAgentSessionId(s.id);
+                    setMenuSessionId(null);
+                    onOpen(id);
                   }}
                 >
                   Open Session
                 </MenuViewItem>
-                <MenuViewItem onClick={() => startRename(s)}>Rename Session</MenuViewItem>
                 <MenuViewItem
                   onClick={() => {
-                    setActiveMenuSessionId(null);
-                    deleteAgentSession(s.id);
+                    setMenuSessionId(null);
+                    setEditingSessionId(id);
+                  }}
+                >
+                  Rename Session
+                </MenuViewItem>
+                <MenuViewItem
+                  onClick={() => {
+                    setMenuSessionId(null);
+                    onDelete(id);
                   }}
                   danger
                 >
@@ -150,11 +121,11 @@ export function AgentLeftPanel({
   return (
     <div
       className="shrink-0 flex flex-col h-full bg-[#0F131A] border-r border-white/[0.06] select-none relative"
-      style={{ width: leftWidth }}
+      style={{ width: size }}
     >
       <div className="p-3">
         <button
-          onClick={handleNewSession}
+          onClick={() => onOpen(null)}
           className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-white/[0.08] hover:bg-white/[0.05] text-xs font-semibold text-on-surface cursor-pointer transition-all"
         >
           <Plus size={14} />
@@ -163,16 +134,8 @@ export function AgentLeftPanel({
       </div>
 
       <div className="flex-1 overflow-y-auto scrollbar-thin px-2 space-y-2">
-        {agentSessions.length === 0 ? (
-          <div className="px-2 py-1 text-xs font-bold tracking-wider text-white/30">
-            Recent Chats
-          </div>
-        ) : null}
-
-        {agentSessions.length === 0 ? (
-          <div className="text-xs mt-4 text-white/20 italic text-center">
-            No previous sessions
-          </div>
+        {groups.length === 0 ? (
+          <div className="text-xs mt-4 text-white/20 italic text-center">No previous sessions</div>
         ) : (
           groups.map((group) => (
             <div key={group.label} className="space-y-0.5">
@@ -185,20 +148,7 @@ export function AgentLeftPanel({
         )}
       </div>
 
-      <div
-        onMouseDown={onLeftDragHandleMouseDown}
-        className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize z-30 group select-none"
-        title="Drag to resize"
-      >
-        <div
-          className="w-px h-full mr-auto transition-colors"
-          style={{ background: "transparent" }}
-          onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(79,140,255,0.35)")}
-          onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-        />
-      </div>
+      <ResizeHandle edge="right" onMouseDown={onMouseDown} />
     </div>
   );
 }
-
-export default AgentLeftPanel;

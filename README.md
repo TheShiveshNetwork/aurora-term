@@ -48,16 +48,23 @@ pnpm tauri dev
 
 ### Rust workspace crates
 
-| Crate | Why it exists | Main requirements |
-|---|---|---|
-| `aurora-core` | Shared domain types and errors used by every backend crate | `serde`, `serde_json`, `thiserror`, `uuid`, `chrono`, `toml` |
-| `aurora-pty` | PTY session lifecycle and terminal I/O | `tokio`, `portable-pty`, `aurora-core`, `which`, `tracing` |
-| `aurora-db` | SQLite command history and fuzzy search | `rusqlite`, `nucleo`, `aurora-core`, `chrono`, `tracing` |
-| `aurora-config` | Load/save app config and keychain-backed secrets | `tauri`, `toml`, `keyring`, `aurora-core` |
-| `aurora-sidecar` | Manage the sidecar process lifecycle and health checks | `tokio`, `reqwest`, `which`, `aurora-core`, `aurora-config` |
-| `aurora-ai` | AI provider abstraction and streaming responses | `tauri`, `reqwest`, `async-trait`, `futures-util`, `aurora-core` |
-| `aurora-commands` | Tauri command handlers that glue the backend together | `tauri`, `tokio`, `serde`, `uuid`, `chrono`, `base64`, `ignore`, `sysinfo`, `notify`, `rfd`, `which`, plus all core crates |
-| `tauri` | Native app shell and binary entrypoint | `tauri-build`, `tauri`, `tauri-plugin-opener`, `tauri-plugin-prevent-default`, plus the core crates |
+| Crate | What it does |
+|---|---|
+| `aurora-core` | Types, config schema and `AppError` that all backend crates share |
+| `aurora-config` | App config and UI state on disk, API keys in the OS keychain |
+| `aurora-process` | Background child processes and ending whole process trees |
+| `aurora-pty` | Terminal sessions: spawn, input, output, busy state |
+| `aurora-files` | File reads, writes, search and change watching |
+| `aurora-git` | Git operations through the `git` command |
+| `aurora-system` | Memory usage, available commands and shell history |
+| `aurora-db` | Agent chat history in SQLite |
+| `aurora-ai` | Lists the models of the AI providers |
+| `aurora-sidecar` | Runs the agent process and talks to its HTTP API |
+| `aurora-lsp` | Runs language servers and forwards their messages |
+| `aurora-lsp-fetch` | Downloads language servers |
+| `aurora-update` | Checks for app updates and installs them |
+| `aurora-commands` | Tauri commands: thin adapters from the frontend to the other crates |
+| `tauri` | App shell: windows, plugins, event forwarding and shutdown |
 
 ## Natural Language Command Classification
 

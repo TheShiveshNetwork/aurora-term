@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   WORKING_MEMORY_XML_FRAGILE_MODELS,
   findWorkingMemoryFragileMatch,
-} from '../src/working-memory-policy';
+} from '../src/agents/working-memory-policy';
 
 describe('working-memory policy (#55)', () => {
   it('checklist is non-empty and lowercase', () => {

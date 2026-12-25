@@ -1,27 +1,20 @@
-import React, { useState, useRef, useEffect } from "react";
-import { ProviderName } from "@aurora/types";
-import { ProviderRegistry } from "../../lib/providers";
+import { Check, ChevronDown } from "lucide-react";
+import { useRef, useState } from "react";
+import type { ProviderName } from "@aurora/types";
+import { useDismiss } from "../../hooks/useDismiss";
+import { getProvider, PROVIDER_IDS } from "../../lib/providers";
 import { ProviderIcon } from "./ProviderIcon";
 
 interface ProviderSelectorProps {
-  providers: ProviderName[];
   activeProvider: ProviderName;
   onChange: (name: ProviderName) => void;
 }
 
-export function ProviderSelector({ providers, activeProvider, onChange }: ProviderSelectorProps) {
+export function ProviderSelector({ activeProvider, onChange }: ProviderSelectorProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  useDismiss(ref, open, () => setOpen(false));
 
   return (
     <div ref={ref} className="relative">
@@ -33,23 +26,15 @@ export function ProviderSelector({ providers, activeProvider, onChange }: Provid
           <ProviderIcon name={activeProvider} size={18} />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="text-sm font-medium text-[#E8EAF0]">{ProviderRegistry.get(activeProvider).displayName}</div>
+          <div className="text-sm font-medium text-[#E8EAF0]">{getProvider(activeProvider).displayName}</div>
           <div className="text-[11px] text-[#E8EAF0]/40">Selected provider</div>
         </div>
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 16 16"
-          fill="none"
-          className={`transition-transform ${open ? "rotate-180" : ""}`}
-        >
-          <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="text-white/30" />
-        </svg>
+        <ChevronDown size={16} className={`text-white/30 transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
 
       {open && (
         <div className="absolute top-full left-0 right-0 mt-1 z-50 rounded-xl border border-white/[0.06] bg-[#1c202a] shadow-xl overflow-hidden">
-          {providers.map((name) => {
+          {PROVIDER_IDS.map((name) => {
             const selected = name === activeProvider;
             return (
               <button
@@ -64,13 +49,9 @@ export function ProviderSelector({ providers, activeProvider, onChange }: Provid
                   <ProviderIcon name={name} size={16} />
                 </div>
                 <span className={`text-[13px] ${selected ? "text-[#E8EAF0] font-medium" : "text-[#E8EAF0]/60"}`}>
-                  {ProviderRegistry.get(name).displayName}
+                  {getProvider(name).displayName}
                 </span>
-                {selected && (
-                  <svg className="ml-auto" width="16" height="16" viewBox="0 0 16 16" fill="none">
-                    <path d="M13.333 4L6 11.333 2.667 8" stroke="#4F8CFF" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                )}
+                {selected && <Check size={16} className="ml-auto text-[#4F8CFF]" />}
               </button>
             );
           })}

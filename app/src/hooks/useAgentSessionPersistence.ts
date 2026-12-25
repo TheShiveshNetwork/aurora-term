@@ -1,114 +1,82 @@
-import { useEffect, useRef } from "react";
-
-import { useAgentStore, type SessionAgentState } from "../stores/useAgentStore";
-import { useAppShellStore } from "../stores/useAppShellStore";
-import { agentSessionRepository, requestModelTitle } from "../lib/agentSessions";
+import { useEffect } from "react";
+import { forgetAgentSession } from "../lib/agent/run";
+import { agentSessionRepository, requestModelTitle } from "../lib/agent/sessions";
 import { system } from "../lib/ipc";
+import { isRunActive, type SessionAgentState, useAgentStore } from "../stores/useAgentStore";
+import { useAppShellStore } from "../stores/useAppShellStore";
 
-/**
- * Composition root for agent session persistence. The store stays a pure
- * in-memory model and the repository stays a dumb mirror, so the wiring that
- * needs both — project scoping, hydration, and requesting a better title —
- * lives here.
- */
-export function useAgentSessionPersistence(): void {
-  const projectDir = useAppShellStore((s) => s.projectDir);
-  const projectDirLabel = useAppShellStore((s) => s.projectDirLabel);
-  const hydrateSessions = useAgentStore((s) => s.hydrateSessions);
-  const applyGeneratedTitle = useAgentStore((s) => s.applyGeneratedTitle);
-  const setTitlePending = useAgentStore((s) => s.setTitlePending);
-  const markTitleAttempted = useAgentStore((s) => s.markTitleAttempted);
-
-  const titleRequested = useRef(new Set<string>());
-
-  useEffect(() => {
-    agentSessionRepository.start(
-      (listener) => useAgentStore.subscribe(listener as never),
-      () => useAgentStore.getState().sessions,
-    );
-    return () => agentSessionRepository.stop();
-  }, []);
-
-  useEffect(() => {
-    // The sidecar resolves relative tool paths against this, so it must be told
-    // which project is open — otherwise the agent writes into its own package
-    // folder and the app cannot locate the result.
-    if (!projectDir) return;
-    system.agentSetWorkspace(projectDir).catch((error) => {
-      console.warn("Failed to set agent workspace root:", error);
+/** Asks the model to name each session that still has a made-up title. */
+function nameSessions(sessions: Record<string, SessionAgentState>) {
+  const projectId = agentSessionRepository.getProjectId();
+  if (!projectId) return;
+  for (const [id, session] of Object.entries(sessions)) {
+    if (
+      !session.isAgentViewSession ||
+      session.titleSource !== "placeholder" ||
+      session.titleAttempted ||
+      !session.originalGoal
+    ) {
+      continue;
+    }
+    const { applyGeneratedTitle, markTitleAttempted, setTitlePending } = useAgentStore.getState();
+    markTitleAttempted(id);
+    setTitlePending(id, true);
+    void requestModelTitle(session.originalGoal, session.model).then((title) => {
+      if (title) applyGeneratedTitle(id, title);
+      setTitlePending(id, false);
     });
-  }, [projectDir]);
+  }
+}
+
+/** Replaces the sessions of the last project by those of the project that is open now. */
+async function showProjectSessions(path: string, label: string, isCurrent: () => boolean) {
+  const stored = await agentSessionRepository.openProject(path, label);
+  if (!isCurrent()) return;
+  for (const [id, session] of Object.entries(useAgentStore.getState().sessions)) {
+    if (agentSessionRepository.belongsToOtherProject(id) && !isRunActive(session.status)) forgetAgentSession(id);
+  }
+
+  const live = useAgentStore.getState().sessions;
+  const restored: Record<string, SessionAgentState> = {};
+  for (const item of stored) {
+    const state = live[item.id] ? null : agentSessionRepository.restore(item);
+    if (state) restored[item.id] = state;
+  }
+  useAgentStore.getState().hydrateSessions(restored);
+  await agentSessionRepository.prune(useAgentStore.getState().activeAgentSessionId);
+}
+
+/** Keeps the sessions of the agent view in the database, for each project. */
+export function useAgentSessionPersistence() {
+  const projectDir = useAppShellStore((state) => state.projectDir);
+  const projectDirLabel = useAppShellStore((state) => state.projectDirLabel);
+
+  useEffect(() => agentSessionRepository.start(), []);
+  useEffect(() => useAgentStore.subscribe((state) => nameSessions(state.sessions)), []);
 
   useEffect(() => {
-    return useAgentStore.subscribe((state) => {
-      const projectId = agentSessionRepository.getProjectId();
-      if (!projectId) return;
-
-      for (const [id, session] of Object.entries(state.sessions)) {
-        const needsName =
-          session.isAgentViewSession &&
-          session.titleSource === "placeholder" &&
-          !session.titleAttempted &&
-          !!session.originalGoal &&
-          session.titlePending !== true;
-
-        if (!needsName || titleRequested.current.has(id)) continue;
-        titleRequested.current.add(id);
-        markTitleAttempted(id);
-        setTitlePending(id, true);
-
-        void requestModelTitle(id, projectId, session.originalGoal, session.model)
-          .then((title) => {
-            if (title) applyGeneratedTitle(id, title);
-          })
-          .finally(() => setTitlePending(id, false));
-      }
-    });
-  }, [applyGeneratedTitle, setTitlePending, markTitleAttempted]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    if (!projectDir) {
-      void agentSessionRepository.useProject("");
-      return;
+    // The agent resolves relative paths against the open project.
+    if (projectDir) {
+      system
+        .agentSetWorkspace(projectDir)
+        .catch((error) => console.warn("Failed to set the workspace of the agent:", error));
     }
 
-    void (async () => {
-      let stored;
-      try {
-        stored = await agentSessionRepository.useProject(projectDir, projectDirLabel);
-        await agentSessionRepository.prune([useAgentStore.getState().activeAgentSessionId ?? ""]);
-      } catch (error) {
-        console.warn("Failed to load agent session history:", error);
-        return;
-      }
-      if (cancelled) return;
-
-      const restored: Record<string, SessionAgentState> = {};
-      for (const item of stored) {
-        const state = agentSessionRepository.rehydrate(item);
-        if (state) restored[item.id] = state;
-      }
-      if (cancelled) return;
-
-      hydrateSessions(restored);
-      for (const [id, state] of Object.entries(restored)) {
-        agentSessionRepository.markSynced(id, state);
-      }
-    })();
-
+    let cancelled = false;
+    showProjectSessions(projectDir, projectDirLabel, () => !cancelled).catch((error) =>
+      console.warn("Failed to load the history of the agent:", error),
+    );
     return () => {
       cancelled = true;
     };
-  }, [projectDir, projectDirLabel, hydrateSessions]);
+  }, [projectDir, projectDirLabel]);
 
   useEffect(() => {
-    const onUnload = () => agentSessionRepository.flush();
-    window.addEventListener("beforeunload", onUnload);
+    const flush = () => agentSessionRepository.flush();
+    window.addEventListener("beforeunload", flush);
     return () => {
-      window.removeEventListener("beforeunload", onUnload);
-      agentSessionRepository.flush();
+      window.removeEventListener("beforeunload", flush);
+      flush();
     };
   }, []);
 }

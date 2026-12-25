@@ -1,18 +1,19 @@
 import { useAIStore } from "../../stores/useAIStore";
-import { ProviderRegistry } from "../../lib/providers";
+import { PROVIDERS } from "../../lib/providers";
 import { ProviderIcon } from "../settings/ProviderIcon";
+import { notifyError } from "../../lib/notify";
 import { openSettingsWindow } from "../../lib/settings";
 
-const API_PROVIDERS = ProviderRegistry.getApiKeyProviderIds();
+const API_PROVIDERS = PROVIDERS.filter((provider) => provider.requiresApiKey);
 
 export function useHasApiKeyConfigured() {
   const providers = useAIStore((s) => s.providers);
-  return API_PROVIDERS.some((name) => providers[name]?.hasApiKey);
+  return API_PROVIDERS.some(({ id }) => providers[id].hasApiKey);
 }
 
 export function ProviderSetupPrompt({ compact }: { compact?: boolean }) {
   const handleOpenSettings = () => {
-    openSettingsWindow({ section: "agent", sub: "ai" }).catch(console.error);
+    openSettingsWindow({ section: "agent", sub: "ai" }).catch(notifyError);
   };
 
   return (
@@ -25,16 +26,16 @@ export function ProviderSetupPrompt({ compact }: { compact?: boolean }) {
         }}
       >
         <div className="flex items-center justify-center gap-1.5 mb-3">
-          {API_PROVIDERS.slice(0, 3).map((name) => (
+          {API_PROVIDERS.slice(0, 3).map(({ id }) => (
             <div
-              key={name}
+              key={id}
               className="w-8 h-8 rounded-lg flex items-center justify-center"
               style={{
                 background: "rgba(255,255,255,0.04)",
                 border: "1px solid rgba(255,255,255,0.06)",
               }}
             >
-              <ProviderIcon name={name} size={16} />
+              <ProviderIcon name={id} size={16} />
             </div>
           ))}
         </div>
@@ -47,9 +48,9 @@ export function ProviderSetupPrompt({ compact }: { compact?: boolean }) {
         </p>
 
         <div className="flex flex-wrap gap-1.5 justify-center mt-3">
-          {API_PROVIDERS.map((name) => (
+          {API_PROVIDERS.map(({ id, displayName }) => (
             <span
-              key={name}
+              key={id}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium"
               style={{
                 background: "rgba(255,255,255,0.04)",
@@ -57,8 +58,8 @@ export function ProviderSetupPrompt({ compact }: { compact?: boolean }) {
                 color: "rgba(232,234,240,0.55)",
               }}
             >
-              <ProviderIcon name={name} size={10} />
-              {ProviderRegistry.get(name).displayName}
+              <ProviderIcon name={id} size={10} />
+              {displayName}
             </span>
           ))}
         </div>

@@ -9,11 +9,12 @@
 // Run by .github/workflows/check-updates.yml (weekly) or locally with a
 // GITHUB_TOKEN that can open PRs.
 
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REGISTRY } from "./registry.mjs";
 
-const OPENAI_TOKEN = process.env.GITHUB_TOKEN;
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 
 async function latestNpm(pkg) {
   const r = await fetch(`https://registry.npmjs.org/${pkg}/latest`);
@@ -21,7 +22,7 @@ async function latestNpm(pkg) {
 }
 async function latestGithubTag(repo) {
   const r = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
-    headers: { Authorization: `Bearer ${OPENAI_TOKEN}`, Accept: "application/vnd.github+json" },
+    headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, Accept: "application/vnd.github+json" },
   });
   const tag = (await r.json()).tag_name || "";
   return tag.replace(/^v/, "");
@@ -49,7 +50,7 @@ function bumpRegistry(id, version) {
 
 async function openPr(id, version) {
   const branch = `bump/${id}-${version}`;
-  const sh = (c, a) => require("node:child_process").execFileSync(c, a, { stdio: "inherit" });
+  const sh = (c, a) => execFileSync(c, a, { stdio: "inherit" });
   sh("git", ["checkout", "-b", branch]);
   sh("git", ["add", "scripts/registry.mjs"]);
   sh("git", ["commit", "-m", `chore: bump ${id} to ${version}`]);

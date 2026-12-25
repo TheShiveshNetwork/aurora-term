@@ -18,7 +18,7 @@ import { completionStatus } from "@codemirror/autocomplete";
 
 // ── Types & Configuration ────────────────────────────────────────────────────
 
-export interface InlineCompleteOptions {
+interface InlineCompleteOptions {
   fetchFn: (state: EditorView["state"], signal: AbortSignal, view: EditorView) => Promise<string>;
   delay?: number;
 }
@@ -144,7 +144,7 @@ export function inlineCompletion(options: InlineCompleteOptions): Extension[] {
 
 // ── Theme ────────────────────────────────────────────────────────────────────
 
-export const aiTheme = EditorView.baseTheme({
+const aiTheme = EditorView.baseTheme({
   ".cm-ghost-text": {
     opacity: "0.4",
     fontStyle: "italic",

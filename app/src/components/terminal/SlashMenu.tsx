@@ -9,13 +9,13 @@ import React, {
 import { createPortal } from "react-dom";
 import { CornerDownLeft } from "lucide-react";
 
-export interface SlashCommandItem {
+interface SlashCommandItem {
   command: string;
   description: string;
   usage?: string;
 }
 
-export const SLASH_COMMANDS: SlashCommandItem[] = [
+const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/skills", description: "List available agent skills" },
   { command: "/mcp", description: "List configured MCP servers" },
   { command: "/btw", description: "Ask a side question while a task runs", usage: "<message>" },

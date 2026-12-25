@@ -1,52 +1,30 @@
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, type MouseEvent } from "react";
+import { trackDrag } from "../lib/drag";
 
 interface UseDragResizeOptions {
-  axis: "x" | "y";
+  /** The edge of the panel that has the handle. */
+  edge: "left" | "right" | "top" | "bottom";
   min: number;
   max: number;
   initial: number;
-  onResize?: (size: number) => void;
 }
 
-export function useDragResize({ axis, min, max, initial, onResize }: UseDragResizeOptions) {
+export function useDragResize({ edge, min, max, initial }: UseDragResizeOptions) {
   const [size, setSize] = useState(initial);
-  const isDragging = useRef(false);
-  const startPos = useRef(0);
-  const startSize = useRef(initial);
+  const isHorizontal = edge === "left" || edge === "right";
+  const direction = edge === "right" || edge === "bottom" ? 1 : -1;
 
-  const onMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    isDragging.current = true;
-    startPos.current = axis === "x" ? e.clientX : e.clientY;
-    startSize.current = size;
-    document.body.style.cursor = axis === "x" ? "col-resize" : "row-resize";
-    document.body.style.userSelect = "none";
-  }, [axis, size]);
+  const onMouseDown = (event: MouseEvent) => {
+    event.preventDefault();
+    trackDrag(
+      event,
+      ({ dx, dy }) => {
+        const change = direction * (isHorizontal ? dx : dy);
+        setSize(Math.min(max, Math.max(min, size + change)));
+      },
+      { cursor: isHorizontal ? "col-resize" : "row-resize" },
+    );
+  };
 
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!isDragging.current) return;
-      const delta = axis === "x" ? e.clientX - startPos.current : e.clientY - startPos.current;
-      const newSize = Math.min(max, Math.max(min, startSize.current + delta));
-      setSize(newSize);
-      onResize?.(newSize);
-    };
-
-    const handleMouseUp = () => {
-      if (isDragging.current) {
-        isDragging.current = false;
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
-      }
-    };
-
-    document.addEventListener("mousemove", handleMouseMove);
-    document.addEventListener("mouseup", handleMouseUp);
-    return () => {
-      document.removeEventListener("mousemove", handleMouseMove);
-      document.removeEventListener("mouseup", handleMouseUp);
-    };
-  }, [axis, min, max, onResize]);
-
-  return { size, onMouseDown, isDragging: isDragging.current };
+  return { size, onMouseDown };
 }

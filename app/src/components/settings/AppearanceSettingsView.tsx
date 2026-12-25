@@ -1,18 +1,12 @@
-import React, { useContext, useMemo } from "react";
-import { SettingsContext, SectionTitle, FieldRow, THEME_OPTIONS } from "./SettingsShared";
-import { EditorThemeName } from "../../stores/useSettingsStore";
+import { useSettings, SectionTitle, FieldRow, THEME_OPTIONS } from "./SettingsShared";
 import { Button } from "../ui/Button";
 import { SearchableSelect } from "../ui/SearchableSelect";
 
 export default function AppearanceSettingsView() {
-  const context = useContext(SettingsContext);
-  if (!context) return null;
-  const { draft, updateDraft } = context;
+  const { draft, updateDraft } = useSettings();
 
   const theme = draft.config.terminal.theme;
-  const editorTheme = draft.config.editor.theme as EditorThemeName;
-
-  const themeOptions = useMemo(() => THEME_OPTIONS.map((o) => ({ id: o.value, label: o.label })), []);
+  const editorTheme = draft.config.editor.theme;
 
   return (
     <div className="space-y-5">
@@ -43,8 +37,8 @@ export default function AppearanceSettingsView() {
         <FieldRow label="Editor Theme">
           <SearchableSelect
             value={editorTheme}
-            options={themeOptions}
-            onChange={(val) => updateDraft((d) => { d.config.editor.theme = val as EditorThemeName; })}
+            options={THEME_OPTIONS}
+            onChange={(val) => updateDraft((d) => { d.config.editor.theme = val; })}
             placeholder="Select theme"
             className="w-[200px]"
           />

@@ -1,14 +1,7 @@
-// ── Keyboard Shortcut Catalog ──────────────────────────────────────────────
-// Single source of truth for every app shortcut. Defaults live here and every
-// place that renders or matches shortcuts reads from this catalog:
-//   - useKeybindings / keymap   (input matching)
-//   - KeybindingsSettingsView   (settings table)
-//   - AppHeader menu + search   (title bar rendering)
-//   - FileWorkspaceView         (workspace hints)
-// User overrides from aurora.json are applied on app load into
-// `useSettingsStore.keybindingOverrides` and surface through
-// `getEffectiveKeybinding` / `getEffectiveKeybindings`.
-
+/**
+ * All shortcuts of the app. The settings, the menus and the key handling read
+ * them from here, and overrides from the config are in `useSettingsStore`.
+ */
 export const KEYBINDING_IDS = {
   commandPalette: "command-palette",
   toggleAiBar: "toggle-ai-bar",
@@ -25,10 +18,6 @@ export const KEYBINDING_IDS = {
   toggleTabBar: "toggle-tab-bar",
   saveFile: "save-file",
   find: "find",
-  selectAll: "select-all",
-  copy: "copy",
-  cut: "cut",
-  pasteClipboard: "paste-clipboard",
   toggleComment: "toggle-comment",
   formatDoc: "format-doc",
   goToDefinition: "go-to-definition",
@@ -36,8 +25,6 @@ export const KEYBINDING_IDS = {
   findReferences: "find-references",
   renameSymbol: "rename-symbol",
   runFile: "run-file",
-  terminalSearch: "terminal-search",
-  voiceInput: "voice-input",
   toggleWordWrap: "toggle-word-wrap",
   zoomIn: "zoom-in",
   zoomOut: "zoom-out",
@@ -50,13 +37,13 @@ export const KEYBINDING_IDS = {
 
 export type KeybindingId = (typeof KEYBINDING_IDS)[keyof typeof KEYBINDING_IDS];
 
-export type KeybindingWhen = "Global" | "Editor" | "Terminal" | "Editor / Terminal";
+type KeybindingWhen = "Global" | "Editor";
 
 export interface KeybindingDef {
   id: KeybindingId;
   command: string;
   keys: string;
-  when: string;
+  when: KeybindingWhen;
 }
 
 export type KeybindingOverrides = Record<string, string>;
@@ -91,46 +78,51 @@ export const DEFAULT_KEYBINDINGS: KeybindingDef[] = [
   { id: KEYBINDING_IDS.selectMatches, command: "Select Matches", keys: "Shift+Ctrl+L", when: "Editor" },
   { id: KEYBINDING_IDS.codeAction, command: "Code Action", keys: "Ctrl+.", when: "Editor" },
   { id: KEYBINDING_IDS.organizeImports, command: "Organize Imports", keys: "Shift+Alt+O", when: "Editor" },
-  { id: KEYBINDING_IDS.terminalSearch, command: "Search Terminal", keys: "Ctrl+Shift+F", when: "Terminal" },
-  { id: KEYBINDING_IDS.voiceInput, command: "Toggle Voice Input", keys: "Ctrl+Alt+M", when: "Global" },
   { id: KEYBINDING_IDS.toggleWordWrap, command: "Toggle Word Wrap", keys: "Alt+Z", when: "Editor" },
 ];
 
-/**
- * Normalize a raw combination into a consistent display form
- * ("ctrl+shift+p" / "Ctrl + Shift + P" → "Ctrl+Shift+P").
- */
+export interface KeyLike {
+  key: string;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}
+
+const MODIFIERS = ["Ctrl", "Shift", "Alt"];
+const KEY_NAMES: Record<string, string> = {
+  cmd: "Ctrl",
+  meta: "Ctrl",
+  " ": "Space",
+  "+": "Plus",
+  arrowup: "Up",
+  arrowdown: "Down",
+  arrowleft: "Left",
+  arrowright: "Right",
+};
+
+function keyName(key: string): string {
+  return KEY_NAMES[key.toLowerCase()] ?? key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+/** The form that is shown and compared: "shift + ctrl+p" becomes "Ctrl+Shift+P". */
 export function formatKeybinding(keys: string): string {
-  return keys
-    .split("+")
-    .map((part) => {
-      const p = part.trim();
-      if (!p) return p;
-      const lower = p.toLowerCase();
-      if (lower === "ctrl" || lower === "cmd" || lower === "meta") return "Ctrl";
-      if (lower === "shift") return "Shift";
-      if (lower === "alt") return "Alt";
-      if (lower === "space") return "Space";
-      if (lower === "up" || lower === "down" || lower === "left" || lower === "right") {
-        return lower.charAt(0).toUpperCase() + lower.slice(1);
-      }
-      if (lower.length === 1) return lower.toUpperCase();
-      return p.charAt(0).toUpperCase() + p.slice(1);
-    })
-    .join("+");
+  const parts = keys.split("+").map((part) => keyName(part.trim()));
+  return [
+    ...MODIFIERS.filter((modifier) => parts.includes(modifier)),
+    ...parts.filter((part) => !MODIFIERS.includes(part)),
+  ].join("+");
 }
 
-/** Effective keys for a single shortcut, honoring user overrides. */
-export function getEffectiveKeybinding(id: KeybindingId, overrides: KeybindingOverrides = {}): string {
-  const defaults = DEFAULT_KEYBINDINGS.find((kb) => kb.id === id)?.keys ?? "";
+/** What the user pressed, or null while only modifiers are down. */
+export function pressedKeybinding(event: KeyLike): string | null {
+  if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return null;
+  const pressed = [event.ctrlKey || event.metaKey, event.shiftKey, event.altKey];
+  return [...MODIFIERS.filter((_, index) => pressed[index]), keyName(event.key)].join("+");
+}
+
+/** The keys of a shortcut, with the overrides of the user. */
+export function getEffectiveKeybinding(id: KeybindingId, overrides: KeybindingOverrides): string {
+  const defaults = DEFAULT_KEYBINDINGS.find((binding) => binding.id === id)?.keys ?? "";
   return formatKeybinding(overrides[id] || defaults);
-}
-
-/** Effective keys for every catalogued shortcut, honoring user overrides. */
-export function getEffectiveKeybindings(overrides: KeybindingOverrides = {}): Record<KeybindingId, string> {
-  const effective = {} as Record<KeybindingId, string>;
-  for (const kb of DEFAULT_KEYBINDINGS) {
-    effective[kb.id] = getEffectiveKeybinding(kb.id, overrides);
-  }
-  return effective;
 }

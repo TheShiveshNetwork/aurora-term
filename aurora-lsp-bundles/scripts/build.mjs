@@ -13,8 +13,9 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, cpSync, existsSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, chmodSync, readFileSync, writeFileSync, cpSync, existsSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { gunzipSync } from "node:zlib";
 import { join, basename } from "node:path";
 import { REGISTRY, HOST_TOOLCHAIN, PLATFORMS, substitute } from "./registry.mjs";
 
@@ -54,7 +55,7 @@ function tmp() {
 
 // Normalize an upstream asset into a `.tar.gz` (or pass-through `.zip`) whose
 // internal layout is preserved; returns the local bundle path + ext.
-function repackage(assetPath, work) {
+function repackage(assetPath, work, program) {
   const lower = basename(assetPath).toLowerCase();
   if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".tar")) {
     return { path: assetPath, ext: "tar.gz" };
@@ -69,9 +70,14 @@ function repackage(assetPath, work) {
   if (lower.endsWith(".zip")) {
     return { path: assetPath, ext: "zip" };
   }
-  // Raw executable (e.g. marksman, zls, nil): wrap it in a tar.gz.
+  // A single executable, which may be compressed (rust-analyzer, taplo): the
+  // app looks for it under the name in `entry_relative`.
+  const content = readFileSync(assetPath);
+  const folder = mkdtempSync(join(work, "raw-"));
+  writeFileSync(join(folder, program), lower.endsWith(".gz") ? gunzipSync(content) : content);
+  chmodSync(join(folder, program), 0o755);
   const out = join(work, "raw.tar.gz");
-  sh("tar", ["-czf", out, "-C", work, basename(assetPath)]);
+  sh("tar", ["-czf", out, "-C", folder, program]);
   return { path: out, ext: "tar.gz" };
 }
 
@@ -153,7 +159,7 @@ async function buildNpm(spec, plat, work) {
 
 async function buildGithub(spec, plat, work) {
   const { dl, version } = await latestReleaseAsset(spec, plat, work);
-  const { path, ext } = repackage(dl, work);
+  const { path, ext } = repackage(dl, work, basename(spec.entry_relative) + (plat.os === "windows" ? ".exe" : ""));
   return { bundle: path, ext, entry_relative: spec.entry_relative, kind: "native", version };
 }
 

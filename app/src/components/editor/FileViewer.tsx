@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { AlertCircle } from "lucide-react";
 import { useSessionStore } from "../../stores/useSessionStore";
 import { getRendererType, RendererType } from "./renderers/fileRendererFactory";
@@ -28,7 +28,7 @@ export function FileViewer({ tabId, filePath, fileName }: FileViewerProps) {
             </div>
           </div>
         ) : rendererType === RendererType.CODE ? (
-          <CodeRenderer tabId={tabId} filePath={filePath} fileName={fileName} />
+          <CodeRenderer key={filePath} tabId={tabId} filePath={filePath} />
         ) : (
           <MediaRenderer filePath={filePath} fileName={fileName} />
         )}

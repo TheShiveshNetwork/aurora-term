@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanTitle } from '../src/agents/shared/session-title';
+import { cleanTitle } from '../src/assist/session-title';
 
 describe('cleanTitle', () => {
   it('title-cases a plain answer', () => {

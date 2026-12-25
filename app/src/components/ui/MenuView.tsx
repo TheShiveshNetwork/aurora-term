@@ -1,7 +1,7 @@
 import React, { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-export type MenuVariant = "primary" | "secondary" | "rightclick";
+type MenuVariant = "primary" | "secondary" | "rightclick";
 
 const MENU_MARGIN = 8;
 

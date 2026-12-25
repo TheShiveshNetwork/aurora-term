@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import {
+import type {
   ProviderName,
   UiState,
   SavedTab,
@@ -8,16 +8,13 @@ import {
   AgentMessageRecord,
   AgentPruneOptions,
   AgentPruneReport,
-  AgentProject,
   AgentSessionHydration,
-  AgentSessionListItem,
   AgentSessionPatch,
   AgentSessionRecord,
-  AgentStorageStats,
 } from "@aurora/types";
 
 // ─── Config types mirrored from Rust side ────────────────────────────────
-export interface TerminalConfig {
+interface TerminalConfig {
   shell: string;
   font_size: number;
   scrollback: number;
@@ -27,7 +24,7 @@ export interface TerminalConfig {
   restore_tabs: boolean;
 }
 
-export interface AiConfig {
+interface AiConfig {
   active_provider: string;
   auto_explain: boolean;
   context_lines: number;
@@ -61,13 +58,13 @@ export interface KeybindingsConfig {
   overrides: Record<string, string>;
 }
 
-export interface AppearanceConfig {
+interface AppearanceConfig {
   compact_ui: boolean;
   show_statusbar: boolean;
   blur_sidebar: boolean;
 }
 
-export interface EditorConfig {
+interface EditorConfig {
   theme: string;
   show_minimap: boolean;
   git_gui_mode: string;
@@ -79,13 +76,14 @@ export interface EditorConfig {
   font_size: number;
 }
 
-export interface CloudConfig {
+interface CloudConfig {
   auto_sync: boolean;
   synced: boolean;
 }
 
-export interface UpdatesConfig {
+interface UpdatesConfig {
   enabled: boolean;
+  check_interval_hours: number;
 }
 
 export interface AppConfig {
@@ -96,11 +94,6 @@ export interface AppConfig {
   editor: EditorConfig;
   cloud: CloudConfig;
   updates: UpdatesConfig;
-}
-
-export interface PtyBusyEvent {
-  session_id: string;
-  busy: boolean;
 }
 
 export const pty = {
@@ -118,23 +111,11 @@ export const pty = {
 };
 
 export const ai = {
-  translateCommand: (query: string, context: string) =>
-    invoke<void>("ai_translate_command", { query, context }),
-
-  explainError: (command: string, output: string, exitCode: number) =>
-    invoke<void>("ai_explain_error", { command, output, exitCode }),
-
   saveApiKey: (provider: ProviderName, key: string) =>
     invoke<void>("ai_save_api_key", { provider, key }),
 
-  getApiKey: (provider: ProviderName) =>
-    invoke<string>("ai_get_api_key", { provider }),
-
   deleteApiKey: (provider: ProviderName) =>
     invoke<void>("ai_delete_api_key", { provider }),
-
-  testProvider: (provider: ProviderName) =>
-    invoke<boolean>("ai_test_provider", { provider }),
 
   getProviderStatus: () =>
     invoke<Record<ProviderName, boolean>>("ai_provider_status"),
@@ -151,16 +132,14 @@ export const ai = {
 
 export const config = {
   get: () => invoke<AppConfig>("config_get"),
-  getGlobal: () => invoke<AppConfig>("config_get_global"),
-  getProject: () => invoke<AppConfig | null>("config_get_project"),
   saveGlobal: (appConfig: AppConfig) => invoke<void>("config_save_global", { config: appConfig }),
-  saveProject: (appConfig: AppConfig) => invoke<void>("config_save_project", { config: appConfig }),
-  hasProject: () => invoke<boolean>("config_has_project"),
+  /** For a config from the cloud. Rust checks its shape. */
+  saveDownloaded: (payload: unknown) => invoke<void>("config_save_global", { config: payload }),
 };
 
 export const state = {
   get: () => invoke<UiState>("state_get"),
-  updateSidebar: (collapsed: boolean, visible: boolean, showAiBar: boolean, chatInputOpen: boolean, fileChatInputOpen?: boolean) =>
+  updateSidebar: (collapsed: boolean, visible: boolean, showAiBar: boolean, chatInputOpen: boolean, fileChatInputOpen: boolean) =>
     invoke<void>("state_update_sidebar", { collapsed, visible, showAiBar, chatInputOpen, fileChatInputOpen }),
   updatePinnedTabs: (pinned: string[]) =>
     invoke<void>("state_update_pinned_tabs", { pinned }),
@@ -176,23 +155,14 @@ export const state = {
     invoke<void>("state_update_checked_branches", { projectDir, branches }),
 };
 
-// ─── Cloud sync types mirrored from Rust side ───────────────────────────
-export type SyncStatus =
-  | "synced"
-  | "pushed"
-  | "pulled"
-  | "conflict"
-  | "signed_out"
-  | "disabled";
-
-export interface SyncResult {
-  status: SyncStatus;
-  remote_payload: AppConfig | null;
-  remote_version: string | null;
-  remote_updated_at: string | null;
+/** Payload of `ui_state_changed`, which the settings window sends. */
+export interface UiStateChange {
+  sidebarCollapsed: boolean;
+  showAiBar: boolean;
+  chatInputOpen: boolean;
+  fileChatInputOpen: boolean;
+  tabBarVisible: boolean;
 }
-
-export type SyncAction = "keep_local" | "keep_cloud" | "merge";
 
 export interface AuthStatus {
   signed_in: boolean;
@@ -200,7 +170,7 @@ export interface AuthStatus {
   username?: string | null;
 }
 
-export type UpdateStatus = "available" | "up_to_date" | "disabled" | "failed";
+type UpdateStatus = "available" | "up_to_date" | "disabled" | "failed";
 
 export interface UpdateInfo {
   status: UpdateStatus;
@@ -213,18 +183,6 @@ export interface UpdateInfo {
   published_at: string | null;
   dismissed: boolean;
 }
-
-export const cloud = {
-  authStatus: () => invoke<AuthStatus>("cloud_auth_status"),
-  signInOAuth: (provider: string) =>
-    invoke<AuthStatus>("cloud_sign_in_oauth", { provider }),
-  signOut: () => invoke<void>("cloud_sign_out"),
-  syncNow: (config: AppConfig) => invoke<SyncResult>("cloud_sync_now", { config }),
-  resolveConflict: (action: SyncAction, config: AppConfig, remoteVersion: string) =>
-    invoke<SyncResult>("cloud_resolve_conflict", { action, config, remoteVersion }),
-};
-
-
 
 export const update = {
   check: () => invoke<UpdateInfo>("update_check"),
@@ -240,33 +198,57 @@ export interface FileNode {
   children?: FileNode[];
 }
 
-export interface SystemInfo {
+interface SystemInfo {
   ram_used_mb: number;
   ram_total_mb: number;
-  git_branch: string | null;
-  encoding: string;
 }
 
-export interface AgentStepResult {
-  status: string;
+/** The model writes these, so nothing about them is certain. */
+export interface AgentToolArgs {
   command?: string;
   explanation?: string;
-  subagent?: string;
-  message?: string;
-  run_id?: string;
-  tool_call_id?: string;
-  tool_name?: string;
-  args?: any;
+  path?: string;
+  content?: string;
+  search?: string;
+  replace?: string;
+  question?: string;
 }
 
-export interface AgentChatResult {
+/** What the agent wants next. */
+export type AgentStepResult =
+  | { status: "completed" | "error"; message?: string | null }
+  | { status: "executing"; command?: string | null; explanation?: string | null; message?: string | null }
+  | {
+      status: "requires_approval";
+      run_id: string;
+      tool_call_id?: string | null;
+      tool_name: string;
+      args?: AgentToolArgs;
+      message?: string | null;
+    };
+
+/** What a tool gets back after the user approved it. */
+export interface AgentToolResult {
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number;
+  answer?: string;
+}
+
+interface AgentBtwResult {
   status: string;
   message?: string;
 }
 
-export interface AgentBtwResult {
+interface AgentTranscribeResult {
   status: string;
-  message?: string;
+  text?: string | null;
+  message?: string | null;
+}
+
+interface AgentSessionTitleResult {
+  status: string;
+  title?: string | null;
 }
 
 export interface AgentSkillInfo {
@@ -286,21 +268,21 @@ export interface AgentMcpInfo {
   source: "project" | "global";
 }
 
-export interface AgentSkillsResult {
+interface AgentSkillsResult {
   status: string;
   project: AgentSkillInfo[];
   global: AgentSkillInfo[];
   total: number;
 }
 
-export interface AgentMcpResult {
+interface AgentMcpResult {
   status: string;
   project: AgentMcpInfo[];
   global: AgentMcpInfo[];
   total: number;
 }
 
-export interface AgentFileContextResult {
+interface AgentFileContextResult {
   status: string;
   context?: string;
   message?: string;
@@ -341,27 +323,18 @@ export interface GitStatusEntry {
 export interface GitBranchInfo {
   name: string;
   current: boolean;
+  /** Whether this is a remote-tracking branch such as `origin/main`. */
+  is_remote: boolean;
+  /** The upstream of a local branch. */
   remote: string | null;
   ahead: number;
   behind: number;
   commit_hash: string;
 }
 
-const pendingFileReads = new Map<string, Promise<string>>();
-
-export function preloadFileContent(path: string): void {
-  if (!pendingFileReads.has(path)) {
-    pendingFileReads.set(path, invoke<string>("read_file_content", { path }));
-  }
-}
-
 export const system = {
-  getCwd: () =>
-    invoke<string>("get_cwd"),
-  getCurrentPwd: () =>
-    invoke<string>("get_current_pwd"),
-  getSystemInfo: (cwd?: string, force?: boolean) =>
-    invoke<SystemInfo>("get_system_info", { cwd, force }),
+  getSystemInfo: () =>
+    invoke<SystemInfo>("get_system_info"),
   readDir: (path: string) =>
     invoke<FileNode[]>("read_dir", { path }),
   searchFiles: (root: string, query: string) =>
@@ -372,16 +345,9 @@ export const system = {
     includePatterns: string[],
     excludePatterns: string[],
     caseSensitive: boolean,
-    maxResults?: number,
-  ) => invoke<SearchResult[]>("search_in_files", { root, query, includePatterns, excludePatterns, caseSensitive, maxResults: maxResults ?? 2000 }),
-  readFileContent: async (path: string) => {
-    const pending = pendingFileReads.get(path);
-    if (pending) {
-      pendingFileReads.delete(path);
-      return pending;
-    }
-    return invoke<string>("read_file_content", { path });
-  },
+  ) => invoke<SearchResult[]>("search_in_files", { root, query, includePatterns, excludePatterns, caseSensitive, maxResults: 2000 }),
+  readFileContent: (path: string) =>
+    invoke<string>("read_file_content", { path }),
   readFileBase64: (path: string) =>
     invoke<string>("read_file_base64", { path }),
   writeFileContent: (path: string, content: string) =>
@@ -394,10 +360,10 @@ export const system = {
     invoke<void>("delete_path", { path }),
   renamePath: (oldPath: string, newName: string) =>
     invoke<string>("rename_path", { oldPath, newName }),
-  copyPath: (source: string, targetDir: string) =>
-    invoke<string>("copy_path", { source, targetDir }),
-  movePath: (source: string, targetDir: string) =>
-    invoke<string>("move_path", { source, targetDir }),
+  copyPath: (source: string, targetDir: string, replace: boolean) =>
+    invoke<string>("copy_path", { source, targetDir, replace }),
+  movePath: (source: string, targetDir: string, replace: boolean) =>
+    invoke<string>("move_path", { source, targetDir, replace }),
   createPath: (parentDir: string, name: string, isDir: boolean) =>
     invoke<string>("create_path", { parentDir, name, isDir }),
   pathExists: (path: string) =>
@@ -408,105 +374,59 @@ export const system = {
     invoke<void>("watch_files", { paths }),
   watchGit: (cwd: string) =>
     invoke<void>("watch_git", { cwd }),
+  unwatchGit: (cwd: string) =>
+    invoke<void>("unwatch_git", { cwd }),
   readShellHistory: () =>
     invoke<string[]>("read_shell_history"),
-  agentPlanStep: (
-    taskId: string,
-    sessionId: string | null,
-    goal: string | null,
-    lastOutput: string | null,
-    exitCode: number | null,
-    agentType?: string,
-    mode?: string,
-    requireReviewForCommands?: boolean,
-    requireReviewForWrites?: boolean,
-    model?: string,
-    fileContext?: string,
-    projectId?: string
-  ) =>
-    invoke<AgentStepResult>("agent_plan_step", {
-      taskId,
-      sessionId,
-      goal,
-      lastOutput,
-      exitCode,
-      agentType,
-      mode,
-      requireReviewForCommands,
-      requireReviewForWrites,
-      model,
-      fileContext,
-      projectId,
-    }),
+  agentPlanStep: (request: {
+    session_id: string;
+    /** Only on the first step. */
+    goal: string | null;
+    /** The result of the command that the agent asked for in the previous step. */
+    last_output: string | null;
+    exit_code: number | null;
+    agent_type: string;
+    mode: string;
+    model?: string;
+    file_context?: string;
+  }) => invoke<AgentStepResult>("agent_plan_step", { request }),
   agentUpdateSettings: (config: AppConfig) =>
     invoke<void>("agent_update_settings", { config }),
-  agentApproveTool: (
-    agentType: string | undefined,
-    mode: string | undefined,
-    runId: string,
-    toolCallId: string | undefined,
-    resumeData?: any,
-    sessionId?: string,
-    toolName?: string,
-    args?: any
-  ) =>
-    invoke<AgentStepResult>("agent_approve_tool", {
-      agentType,
-      mode,
-      runId,
-      toolCallId,
-      resumeData,
-      sessionId,
-      toolName,
-      args,
-    }),
-  agentDeclineTool: (
-    agentType: string | undefined,
-    mode: string | undefined,
-    runId: string,
-    toolCallId: string | undefined,
-    sessionId?: string,
-    feedback?: string
-  ) =>
-    invoke<AgentStepResult>("agent_decline_tool", {
-      agentType,
-      mode,
-      runId,
-      toolCallId,
-      sessionId,
-      feedback,
-    }),
-  agentGetLogs: () =>
-    invoke<{ status: string; logs: Array<{ timestamp: number; type: string; content: string }> }>("agent_get_logs"),
+  agentApproveTool: (request: {
+    agent_type: string;
+    mode: string;
+    session_id: string;
+    model?: string;
+    runId: string;
+    toolCallId?: string | null;
+    resumeData: AgentToolResult;
+  }) => invoke<AgentStepResult>("agent_approve_tool", { request }),
+  agentDeclineTool: (request: {
+    agent_type: string;
+    mode: string;
+    session_id: string;
+    model?: string;
+    runId: string;
+    toolCallId?: string | null;
+    /** Tells the agent why. */
+    feedback?: string;
+  }) => invoke<AgentStepResult>("agent_decline_tool", { request }),
   agentGetThinking: (thread: string) =>
-    invoke<{ status: string; thinking: string; planning: string; conclusion: string }>("agent_get_thinking", { thread }),
+    invoke<{ status: string; planning: string; conclusion: string }>("agent_get_thinking", { thread }),
   agentStopRun: (threadId: string) =>
     invoke<void>("agent_stop_run", { threadId }),
   agentClearThread: (threadId: string) =>
     invoke<void>("agent_clear_thread", { threadId }),
-  agentChat: (
-    message: string,
-    sessionId?: string,
-    taskId?: string,
-    agentType?: string,
-    mode?: string,
-  ) =>
-    invoke<AgentChatResult>("agent_chat", {
-      sessionId,
-      taskId,
-      message,
-      agentType,
-      mode,
-    }),
   agentBtw: (
     message: string,
-    sessionId?: string,
     model?: string
   ) =>
     invoke<AgentBtwResult>("agent_btw", {
-      sessionId,
-      message,
-      model,
+      request: { message, model },
+    }),
+  agentTranscribe: (audioBase64: string, mimeType: string) =>
+    invoke<AgentTranscribeResult>("agent_transcribe", {
+      request: { audio_base64: audioBase64, mime_type: mimeType },
     }),
   agentSetWorkspace: (cwd: string) =>
     invoke<void>("agent_set_workspace", { cwd }),
@@ -523,33 +443,22 @@ export const system = {
     selection?: { path: string; startLine: number; endLine: number; text: string } | null
   ) =>
     invoke<AgentFileContextResult>("agent_file_context", {
-      paths,
-      cwd,
-      previewChars,
-      selection,
+      request: { paths, cwd, preview_chars: previewChars, selection },
     }),
   revealInExplorer: (path: string) =>
     invoke<void>("plugin:opener|reveal_item_in_dir", { paths: [path] }),
   openExternalUrl: (url: string) =>
     invoke<void>("plugin:opener|open_url", { url }),
-  getCwdInfo: (cwd: string) =>
-    invoke<{ git_branch: string | null }>("get_cwd_info", { cwd }),
-  getGitBranch: (cwd: string) =>
-    invoke<string | null>("get_git_branch", { cwd }),
+  gitCurrentBranch: (cwd: string) =>
+    invoke<string | null>("git_current_branch", { cwd }),
   getGitLog: (cwd: string, maxCount?: number, skip?: number, branchNames?: string[]) =>
-    invoke<GitLogResult>("get_git_log", { cwd, maxCount, skip, branches: branchNames ?? [] }),
+    invoke<GitLogResult>("git_log", { cwd, maxCount, skip, branches: branchNames ?? [] }),
   getGitFileLog: (cwd: string, filePath: string) =>
-    invoke<GitLogResult>("get_git_file_log", { cwd, filePath }),
-  getGitGraph: (cwd: string) =>
-    invoke<string>("get_git_graph", { cwd }),
-  getGitFileDiff: (cwd: string, filePath: string, commitHash: string) =>
-    invoke<string>("get_git_file_diff", { cwd, filePath, commitHash }),
-  getGitCommitDiff: (cwd: string, commitHash: string) =>
-    invoke<string>("get_git_commit_diff", { cwd, commitHash }),
+    invoke<GitLogResult>("git_file_log", { cwd, filePath }),
   getGitFileContentAtCommit: (cwd: string, filePath: string, commitHash: string) =>
-    invoke<string>("get_git_file_content_at_commit", { cwd, filePath, commitHash }),
+    invoke<string>("git_file_at_commit", { cwd, filePath, commitHash }),
   getGitCommitFiles: (cwd: string, commitHash: string) =>
-    invoke<ChangedFile[]>("get_git_commit_files", { cwd, commitHash }),
+    invoke<ChangedFile[]>("git_commit_files", { cwd, commitHash }),
   getAvailableCommands: () =>
     invoke<string[]>("get_available_commands"),
   gitStatus: (cwd: string) =>
@@ -568,63 +477,47 @@ export const system = {
     invoke<string>("git_push", { cwd, remote, branch }),
   gitPull: (cwd: string, remote: string, branch: string) =>
     invoke<string>("git_pull", { cwd, remote, branch }),
-  gitFetch: (cwd: string, remote: string) =>
-    invoke<string>("git_fetch", { cwd, remote }),
-  gitCheckout: (cwd: string, branch: string, createNew?: boolean) =>
-    invoke<void>("git_checkout", { cwd, branch, createNew }),
+  gitCheckout: (cwd: string, branch: string) =>
+    invoke<void>("git_checkout", { cwd, branch }),
   gitBranchCreate: (cwd: string, name: string, startPoint?: string) =>
     invoke<void>("git_branch_create", { cwd, name, startPoint }),
   gitBranchDelete: (cwd: string, branch: string, force?: boolean) =>
     invoke<void>("git_branch_delete", { cwd, branch, force }),
   gitBranchList: (cwd: string) =>
     invoke<GitBranchInfo[]>("git_branch_list", { cwd }),
-  gitBranchListAll: (cwd: string) =>
-    invoke<GitBranchInfo[]>("git_branch_list_all", { cwd }),
   gitFetchPrune: (cwd: string) =>
     invoke<void>("git_fetch_prune", { cwd }),
   gitDiffUnstaged: (cwd: string, path?: string) =>
     invoke<string>("git_diff_unstaged", { cwd, path }),
   gitDiffStaged: (cwd: string, path?: string) =>
     invoke<string>("git_diff_staged", { cwd, path }),
-  gitLogOneline: (cwd: string, count?: number) =>
-    invoke<string>("git_log_oneline", { cwd, count }),
-  gitClone: (url: string, targetDir: string) =>
-    invoke<void>("git_clone", { url, targetDir }),
-  gitRemoteList: (cwd: string) =>
-    invoke<string[]>("git_remote_list", { cwd }),
-  gitExec: (cwd: string, args: string[]) =>
-    invoke<string>("git_exec", { cwd, args }),
-  gitIsRepo: (cwd: string) =>
-    invoke<boolean>("git_is_repo", { cwd }),
+  gitMerge: (cwd: string, branch: string) =>
+    invoke<void>("git_merge", { cwd, branch }),
+  gitRebase: (cwd: string, upstream: string) =>
+    invoke<void>("git_rebase", { cwd, upstream }),
+  gitBranchRename: (cwd: string, name: string, newName: string) =>
+    invoke<void>("git_branch_rename", { cwd, name, newName }),
+  /** `name` is a remote-tracking branch such as `origin/feature`. */
+  gitRemoteBranchRename: (cwd: string, name: string, newName: string) =>
+    invoke<void>("git_remote_branch_rename", { cwd, name, newName }),
+  gitRoot: (cwd: string) =>
+    invoke<string | null>("git_root", { cwd }),
 };
 
 export const agentSessions = {
-  openProject: (path: string, label?: string) =>
-    invoke<AgentProject>("agent_session_open_project", { path, label }),
   hydrate: (path: string, label?: string) =>
     invoke<AgentSessionHydration>("agent_session_hydrate", { path, label }),
-  list: (projectId: string, includeArchived?: boolean, limit?: number) =>
-    invoke<AgentSessionListItem[]>("agent_session_list", {
-      projectId,
-      includeArchived,
-      limit,
-    }),
   upsert: (patch: AgentSessionPatch) =>
     invoke<AgentSessionRecord>("agent_session_upsert", { patch }),
   rename: (id: string, title: string) =>
     invoke<void>("agent_session_rename", { id, title }),
-  setPinned: (id: string, pinned: boolean) =>
-    invoke<void>("agent_session_set_pinned", { id, pinned }),
-  setArchived: (id: string, archived: boolean) =>
-    invoke<void>("agent_session_set_archived", { id, archived }),
   replaceMessages: (sessionId: string, messages: AgentMessageRecord[]) =>
     invoke<void>("agent_session_replace_messages", { sessionId, messages }),
-  load: (id: string) =>
-    invoke<[AgentSessionRecord, AgentMessageRecord[]] | null>("agent_session_load", { id }),
   remove: (id: string) => invoke<void>("agent_session_delete", { id }),
-  removeProject: (projectId: string) =>
-    invoke<void>("agent_session_delete_project", { projectId }),
-  stats: () => invoke<AgentStorageStats>("agent_session_storage_stats"),
   prune: (options: AgentPruneOptions = {}) =>
-    invoke<AgentPruneReport>("agent_session_prune", { input: options }),
+    invoke<AgentPruneReport>("agent_session_prune", { policy: options }),
+  generateTitle: (goal: string, model?: string) =>
+    invoke<AgentSessionTitleResult>("agent_session_title", {
+      request: { goal, model },
+    }),
 };

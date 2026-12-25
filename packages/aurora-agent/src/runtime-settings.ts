@@ -1,68 +1,50 @@
-/**
- * Live, mutable AI settings for the running agent process.
- *
- * These are initialized from the environment variables injected at sidecar
- * spawn time, but can be updated at runtime via POST /api/settings so that
- * changes made in Settings → AI take effect on the next generation without
- * restarting the agent process.
- *
- * This is what makes "switch provider in Settings → AI" work immediately:
- * `getModelProvider` reads from here instead of the frozen `process.env`, and
- * every agent's `model` is a function that re-resolves it per generation.
- */
-
-export interface RuntimeSettings {
+/** The AI settings of the app. They arrive as environment variables, both at the start and when they change. */
+interface RuntimeSettings {
+  /** In lower case. Empty when none is chosen. */
   activeProvider: string;
   models: { fast: string; balanced: string; powerful: string };
-  baseUrls: Record<string, string>;
-  apiKeys: Record<string, string>;
+  baseUrls: Partial<Record<string, string>>;
+  apiKeys: Partial<Record<string, string>>;
 }
 
-type EnvLike = Record<string, string | undefined>;
+type Environment = Record<string, string | undefined>;
 
-function parseEnv(env: EnvLike): RuntimeSettings {
-  const models = {
-    fast: env.ACTIVE_AI_MODEL_FAST || "",
-    balanced: env.ACTIVE_AI_MODEL_BALANCED || "",
-    powerful: env.ACTIVE_AI_MODEL_POWERFUL || "",
-  };
-
-  const baseUrls: Record<string, string> = {};
-  if (env.GPT_OSS_BASE_URL) baseUrls["gpt-oss"] = env.GPT_OSS_BASE_URL;
-  if (env.OLLAMA_BASE_URL) baseUrls["ollama"] = env.OLLAMA_BASE_URL;
-  if (env.ANTHROPIC_BASE_URL) baseUrls["anthropic"] = env.ANTHROPIC_BASE_URL;
-  if (env.GEMINI_BASE_URL) baseUrls["gemini"] = env.GEMINI_BASE_URL;
-  if (env.NVIDIA_BASE_URL) baseUrls["nvidia"] = env.NVIDIA_BASE_URL;
-
-  const apiKeys: Record<string, string> = {};
-  if (env.GROQ_API_KEY) apiKeys["groq"] = env.GROQ_API_KEY;
-  if (env.OPENAI_API_KEY) apiKeys["openai"] = env.OPENAI_API_KEY;
-  if (env.GPT_OSS_API_KEY) apiKeys["gpt-oss"] = env.GPT_OSS_API_KEY;
-  if (env.KIMI_API_KEY) apiKeys["kimi"] = env.KIMI_API_KEY;
-  if (env.ANTHROPIC_API_KEY) apiKeys["anthropic"] = env.ANTHROPIC_API_KEY;
-  if (env.GOOGLE_GENERATIVE_AI_API_KEY) apiKeys["gemini"] = env.GOOGLE_GENERATIVE_AI_API_KEY;
-  if (env.NVIDIA_API_KEY) apiKeys["nvidia"] = env.NVIDIA_API_KEY;
-
+function readSettings(environment: Environment): RuntimeSettings {
+  const read = (name: string) => environment[name] || undefined;
   return {
-    activeProvider: (env.ACTIVE_AI_PROVIDER || "").toLowerCase(),
-    models,
-    baseUrls,
-    apiKeys,
+    activeProvider: (environment.ACTIVE_AI_PROVIDER ?? '').trim().toLowerCase(),
+    models: {
+      fast: environment.ACTIVE_AI_MODEL_FAST ?? '',
+      balanced: environment.ACTIVE_AI_MODEL_BALANCED ?? '',
+      powerful: environment.ACTIVE_AI_MODEL_POWERFUL ?? '',
+    },
+    baseUrls: {
+      anthropic: read('ANTHROPIC_BASE_URL'),
+      gemini: read('GEMINI_BASE_URL'),
+      'gpt-oss': read('GPT_OSS_BASE_URL'),
+      nvidia: read('NVIDIA_BASE_URL'),
+      ollama: read('OLLAMA_BASE_URL'),
+      openai: read('OPENAI_BASE_URL'),
+    },
+    apiKeys: {
+      anthropic: read('ANTHROPIC_API_KEY'),
+      gemini: read('GOOGLE_GENERATIVE_AI_API_KEY'),
+      'gpt-oss': read('GPT_OSS_API_KEY'),
+      groq: read('GROQ_API_KEY'),
+      kimi: read('KIMI_API_KEY'),
+      nvidia: read('NVIDIA_API_KEY'),
+      openai: read('OPENAI_API_KEY'),
+    },
   };
 }
 
-let runtimeSettings: RuntimeSettings = parseEnv(process.env as EnvLike);
+let settings = readSettings(process.env);
 
 export function getRuntimeSettings(): RuntimeSettings {
-  return runtimeSettings;
+  return settings;
 }
 
-/**
- * Replace the live settings from an env-like map. The map uses the same keys as
- * the sidecar spawn environment (ACTIVE_AI_PROVIDER, ACTIVE_AI_MODEL_*,
- * *API_KEY, *_BASE_URL). Keys that are absent are cleared so a provider
- * without a configured key no longer leaks a stale credential.
- */
-export function updateRuntimeSettingsFromEnv(env: EnvLike): void {
-  runtimeSettings = parseEnv(env);
+/** Replaces all settings, so a provider that has no key anymore does not keep its old one. */
+export function updateRuntimeSettings(environment: Environment) {
+  settings = readSettings(environment);
 }

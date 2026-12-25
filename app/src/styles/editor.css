@@ -1,0 +1,141 @@
+:root { --editor-font-size: 13px; }
+.cm-panel.cm-search { display: none !important; }
+.cm-tooltip,
+.cm-lsp-hover-tooltip,
+.cm-lsp-documentation,
+.cm-lsp-signature-tooltip,
+.cm-diagnostic,
+.cm-diagnosticSource,
+.cm-diagnosticAction,
+.cm-lsp-rename-panel,
+.cm-lsp-reference-panel,
+.cm-lsp-reference,
+.cm-lsp-message,
+.cm-panel-lint,
+.cm-code-action-menu {
+  font-size: var(--editor-font-size, 13px) !important;
+}
+.cm-tooltip,
+.cm-tooltip *,
+.cm-lsp-hover-tooltip,
+.cm-lsp-hover-tooltip *,
+.cm-lsp-documentation,
+.cm-lsp-documentation *,
+.cm-lsp-signature-tooltip,
+.cm-lsp-signature-tooltip * {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  cursor: text;
+}
+.cm-tooltip { pointer-events: auto !important; }
+.cm-lsp-hover-tooltip {
+  width: min(640px, var(--editor-tooltip-maxw, 92vw));
+  height: auto;
+  max-width: min(640px, var(--editor-tooltip-maxw, 92vw));
+  max-height: var(--editor-tooltip-maxh, 52vh);
+  overflow-x: auto;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+.cm-lsp-documentation {
+  max-width: 100%;
+  max-height: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+.cm-lsp-documentation pre,
+.cm-lsp-documentation code {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+.cm-lsp-signature-tooltip {
+  width: min(640px, var(--editor-tooltip-maxw, 92vw));
+  max-width: min(640px, var(--editor-tooltip-maxw, 92vw));
+  max-height: var(--editor-tooltip-maxh, 40vh);
+  overflow-x: auto;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+.cm-lsp-rename-panel, .cm-lsp-reference-panel, .cm-panel-lint {
+  width: min(560px, var(--editor-tooltip-maxw, 92vw));
+  max-width: min(560px, var(--editor-tooltip-maxw, 92vw));
+  max-height: var(--editor-tooltip-maxh, 52vh);
+  overflow-x: auto;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+.cm-tooltip-autocomplete {
+  width: var(--editor-tooltip-maxw, 92vw);
+  max-width: var(--editor-tooltip-maxw, 92vw);
+  max-height: var(--editor-tooltip-maxh, 50vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+.cm-code-action-menu {
+  max-width: min(320px, 92vw);
+  background: var(--color-ui-surface, rgba(19,26,36,0.95));
+  border: 1px solid var(--color-ui-border, rgba(255,255,255,0.08));
+  border-radius: var(--radius-md, 14px);
+  box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+  padding: 4px;
+  min-width: 220px;
+  color: var(--color-on-surface, #E8EAF0);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+.cm-code-action-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: inherit;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm, 10px);
+  cursor: pointer;
+  font: inherit;
+  transition: background .12s ease;
+}
+.cm-code-action-item:hover { background: var(--color-primary-container, rgba(79,140,255,0.15)); }
+
+/* CommitDiffView */
+.aurora-diff-add { background: rgba(80, 227, 194, 0.10); }
+.aurora-diff-del { background: rgba(255, 70, 70, 0.09); }
+.aurora-diff-hdr { background: rgba(79, 140, 255, 0.08); color: rgba(79, 140, 255, 0.7); }
+.aurora-collapsed { cursor: pointer; background: rgba(255, 255, 255, 0.02); }
+.aurora-collapsed:hover { background: rgba(79, 140, 255, 0.06); }
+.cm-gutters { background: transparent !important; }
+.cm-activeLineGutter { background: transparent !important; }
+.cm-activeLine { background: rgba(255, 255, 255, 0.022) !important; }
+.cm-minimap { border-left: 1px solid rgba(232, 234, 240, 0.05) !important; opacity: 0.72; }
+.cm-minimap-overlay {
+  background: rgba(232, 234, 240, 0.07) !important;
+  border: 1px solid rgba(232, 234, 240, 0.13) !important;
+}
+
+/* DiffEditor. `--split` is the width of the left side. */
+.aurora-diff .cm-mergeView { height: 100%; overflow: hidden; }
+.aurora-diff .cm-mergeViewEditors { height: 100%; }
+.aurora-diff .cm-mergeViewEditor { height: 100%; min-width: 0; }
+.aurora-diff .cm-mergeViewEditor:first-child { flex: 0 0 var(--split); }
+.aurora-diff .cm-mergeViewEditor:last-child { flex: 1 1 0; }
+.aurora-diff .cm-mergeViewEditor .cm-editor { height: 100% !important; }
+.aurora-diff .cm-mergeViewEditor .cm-scroller { height: 100% !important; overflow: auto !important; }
+.aurora-diff-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--split);
+  width: 6px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+  z-index: 20;
+  transition: background 0.15s;
+}
+.aurora-diff-resizer:hover,
+.aurora-diff-resizer:active { background: rgba(79, 140, 255, 0.35); }

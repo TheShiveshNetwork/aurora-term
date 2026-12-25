@@ -1,10 +1,10 @@
-import { Terminal, ITheme } from "@xterm/xterm";
+import type { ITheme } from "@xterm/xterm";
 
 // Read a CSS custom property off :root at runtime. xterm's background must
 // mirror the app's background (never a hardcoded/duplicated value) so that
 // ANSI background-color cells composite correctly under the WebGL renderer.
 // A fully transparent theme background causes the WebGL addon to paint those
-// background-colored cells as opaque black — see buildXtermTheme below.
+// background-colored cells as opaque black - see buildXtermTheme below.
 function cssVar(name: string, fallback: string): string {
   if (typeof document === "undefined" || !document.documentElement) return fallback;
   const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -30,7 +30,7 @@ export function buildXtermTheme(): ITheme {
     selectionBackground: selection,
     selectionForeground: cssVar("--color-term-fg", "#E8EAF0"),
 
-    // One Dark Pro — aligned with Aurora palette
+    // One Dark Pro - aligned with Aurora palette
     black: "#1E2430",
     red: "#FF6B6B",
     green: "#3DDC84",
@@ -49,9 +49,4 @@ export function buildXtermTheme(): ITheme {
     brightCyan: "#56D5F8",
     brightWhite: "#E8EAF0",
   };
-}
-
-// Re-apply on theme toggle
-export function syncTerminalTheme(terminal: Terminal): void {
-  terminal.options.theme = buildXtermTheme();
 }

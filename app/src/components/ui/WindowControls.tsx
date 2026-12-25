@@ -20,16 +20,9 @@ export function WindowControls() {
 
     checkMaximized();
 
-    // Listen for window resize/maximize events to update the icon dynamically
-    let unlisten: () => void;
-    getCurrentWindow().onResized(() => {
-      checkMaximized();
-    }).then((fn) => {
-      unlisten = fn;
-    });
-
+    const listening = getCurrentWindow().onResized(checkMaximized);
     return () => {
-      if (unlisten) unlisten();
+      listening.then((stop) => stop()).catch(console.error);
     };
   }, []);
 

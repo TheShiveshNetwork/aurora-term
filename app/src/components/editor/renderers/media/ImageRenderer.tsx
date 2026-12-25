@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { system } from "../../../../lib/ipc";
 import { Minus, Plus, RotateCw, AlertCircle, Loader } from "lucide-react";
+import { errorMessage } from "../../../../lib/errors";
 
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 10;
@@ -51,7 +52,7 @@ export function ImageRenderer({ filePath, fileName }: ImageRendererProps) {
       setLoading(false);
     }).catch((err) => {
       if (cancelled) return;
-      setError(String(err) || "Failed to load image");
+      setError(errorMessage(err));
       setLoading(false);
     });
     return () => { cancelled = true; };

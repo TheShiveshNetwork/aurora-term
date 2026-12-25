@@ -1,18 +1,10 @@
-import React, { useState, useRef, useEffect } from "react";
-import { Plus, ChevronDown, Mic, Paperclip, ArrowUp, Square, X, Ellipsis } from "lucide-react"; // eslint-disable-line @typescript-eslint/no-unused-vars -- Ellipsis is used by the commented-out status-drawer toggle below
-import {
-  PromptInput,
-  PromptInputTextarea,
-  PromptInputActions,
-  PromptInputAction,
-} from "../prompt-kit/prompt-input";
+import { type KeyboardEvent, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { Plus, ChevronDown, Mic, Paperclip, ArrowUp, Square, X } from "lucide-react";
+import { useDismiss } from "../../hooks/useDismiss";
+import type { AttachedFile } from "../../lib/agent/prompt";
 import { useAIStore } from "../../stores/useAIStore";
-
-export interface AttachedFile {
-  name: string;
-  path: string;
-  content: string;
-}
+import { AutosizeTextarea } from "../ui/AutosizeTextarea";
+import { Tooltip } from "../ui/Tooltip";
 
 interface AgentPromptInputProps {
   value: string;
@@ -24,22 +16,11 @@ interface AgentPromptInputProps {
   isListening: boolean;
   toggleListening: () => void;
   onAttachClick?: () => void;
-  className?: string;
-  showModeSelector?: boolean;
-  agentMode?: "plan" | "build";
-  setAgentMode?: (mode: "plan" | "build") => void;
-  taRef?: React.RefObject<HTMLTextAreaElement | null>;
-  onFocus?: () => void;
-  onBlur?: () => void;
-  onKeyUp?: () => void;
-  onClick?: () => void;
-  onSelect?: () => void;
+  taRef?: RefObject<HTMLTextAreaElement | null>;
   selectedModel?: string;
   onModelChange?: (model: string) => void;
   /** Aborts an in-flight generation; the input swaps its send button for this. */
   onStop?: () => void;
-  showStatusDrawer?: boolean;
-  onToggleStatusDrawer?: () => void;
 }
 
 export function AgentPromptInput({
@@ -52,21 +33,10 @@ export function AgentPromptInput({
   isListening,
   toggleListening,
   onAttachClick,
-  className = "",
-  showModeSelector = false,
-  agentMode,
-  setAgentMode,
   taRef,
-  onFocus,
-  onBlur,
-  onKeyUp,
-  onClick,
-  onSelect,
   selectedModel = "",
   onModelChange,
   onStop,
-  showStatusDrawer = false,
-  onToggleStatusDrawer,
 }: AgentPromptInputProps) {
   const activeProvider = useAIStore((s) => s.activeProvider);
   const providers = useAIStore((s) => s.providers);
@@ -75,38 +45,29 @@ export function AgentPromptInput({
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  useDismiss(dropdownRef, isOpen, () => setIsOpen(false));
 
-  const availableModels = currentProviderConfig
-    ? Array.from(
-      new Set(
-        [
-          currentProviderConfig.selectedModel,
-          currentProviderConfig.fastModel,
-          currentProviderConfig.balancedModel,
-          currentProviderConfig.powerfulModel,
-        ].filter((m): m is string => Boolean(m))
-      )
-    )
-    : [];
+  const availableModels = useMemo(() => {
+    if (!currentProviderConfig) return [];
+    const { selectedModel: selected, fastModel, balancedModel, powerfulModel } = currentProviderConfig;
+    const models = [selected, fastModel, balancedModel, powerfulModel].filter((model) => model !== undefined).filter(Boolean);
+    return [...new Set(models)];
+  }, [currentProviderConfig]);
+  const firstModel = availableModels[0] ?? "";
 
   useEffect(() => {
-    if (availableModels.length > 0 && (!selectedModel || !availableModels.includes(selectedModel))) {
-      onModelChange?.(availableModels[0]);
-    }
-  }, [availableModels, selectedModel, onModelChange]);
+    if (firstModel && !availableModels.includes(selectedModel)) onModelChange?.(firstModel);
+  }, [firstModel, availableModels, selectedModel, onModelChange]);
+
+  const handleKeyDown = (event: KeyboardEvent) => {
+    // Enter also confirms the text of an input method.
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    onSubmit();
+  };
 
   return (
-    <div className={`w-full overflow-visible bg-surface-container-low border border-white/[0.08] rounded-md relative p-0 cursor-text shadow-none ${className}`}>
-      {/* Attached Files List */}
+    <div className="w-full overflow-visible bg-surface-container-low border border-white/[0.08] rounded-md relative p-0 cursor-text shadow-none">
       {attachedFiles.length > 0 && (
         <div className="flex flex-wrap gap-2 px-4 py-2 bg-white/[0.01] border-b border-white/[0.04] items-center">
           {attachedFiles.map((file, idx) => (
@@ -124,29 +85,21 @@ export function AgentPromptInput({
         </div>
       )}
 
-      {/* Mode Selector & Input text */}
-      <PromptInput
-        isLoading={isLoading}
-        value={value}
-        onValueChange={onValueChange}
-        onSubmit={onSubmit}
-        disabled={isLoading}
-        textareaRef={taRef}
-        className="bg-transparent border-none p-2 shadow-none"
-      >
-        <PromptInputTextarea
+      <div className={`p-2 ${isLoading ? "opacity-60" : ""}`}>
+        <AutosizeTextarea
+          ref={taRef}
+          value={value}
+          onChange={(event) => onValueChange(event.target.value)}
+          onKeyDown={handleKeyDown}
+          maxHeight={200}
+          disabled={isLoading}
           placeholder="Ask the developer agent to build, modify, or debug..."
-          className="block w-full min-h-[44px] max-h-[200px] p-2.5 bg-transparent border-none outline-none resize-none text-[14px] leading-[1.6] text-white placeholder:text-white/20 overflow-y-auto scrollbar-thin focus-visible:ring-0 focus-visible:ring-offset-0"
-          onFocus={onFocus}
-          onBlur={onBlur}
-          onKeyUp={onKeyUp}
-          onClick={onClick}
-          onSelect={onSelect}
+          className="block w-full min-h-[44px] max-h-[200px] p-2.5 bg-transparent border-none outline-none resize-none text-[14px] leading-[1.6] text-white placeholder:text-white/20 overflow-y-auto scrollbar-thin"
         />
 
-        <PromptInputActions className="justify-between mt-3">
+        <div className="flex items-center gap-2 justify-between mt-3">
           <div className="flex items-center gap-1.5">
-            <PromptInputAction tooltip="Attach file">
+            <Tooltip text="Attach file">
               <button
                 onClick={onAttachClick}
                 disabled={isLoading}
@@ -154,7 +107,7 @@ export function AgentPromptInput({
               >
                 <Plus size={18} />
               </button>
-            </PromptInputAction>
+            </Tooltip>
 
             {availableModels.length > 0 ? (
               <div
@@ -167,7 +120,7 @@ export function AgentPromptInput({
                   onClick={() => setIsOpen(!isOpen)}
                   className="inline-flex items-center gap-1.5 hover:bg-white/[0.06] border border-transparent hover:border-white/[0.10] rounded-lg px-2.5 py-1.5 text-[13px] text-[rgba(255,255,255,0.58)] cursor-pointer font-sans whitespace-nowrap transition-all duration-150"
                 >
-                  {selectedModel || availableModels[0]} <ChevronDown size={12} />
+                  {selectedModel || firstModel} <ChevronDown size={12} />
                 </button>
 
                 {isOpen && (
@@ -195,46 +148,10 @@ export function AgentPromptInput({
                 No model <ChevronDown size={12} />
               </button>
             )}
-            {/* TODO(aurora): reinstate the status-drawer toggle once the drawer is
-            re-enabled in the agent view. Currently commented out because the
-            files-changed / commands / artifacts panel is disabled there.
-            {onToggleStatusDrawer && (
-              <PromptInputAction tooltip={showStatusDrawer ? "Hide Status Drawer" : "Show Status Drawer"}>
-                <button
-                  onClick={onToggleStatusDrawer}
-                  className={`flex items-center justify-center w-[34px] h-[34px] rounded-lg transition-all duration-150 border border-transparent hover:border-white/[0.10] cursor-pointer hover:bg-white/[0.06]`}
-                >
-                  <Ellipsis size={16} />
-                </button>
-              </PromptInputAction>
-            )} */}
-
-            {/* {showModeSelector && setAgentMode && agentMode && (
-              <div className="flex items-center gap-1 ml-2">
-                <button
-                  onClick={() => setAgentMode("plan")}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-all cursor-pointer ${agentMode === "plan"
-                    ? "bg-blue-500/10 text-blue-400 border border-blue-500/20"
-                    : "text-white/30 border border-transparent"
-                    }`}
-                >
-                  Plan Mode
-                </button>
-                <button
-                  onClick={() => setAgentMode("build")}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-all cursor-pointer ${agentMode === "build"
-                    ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                    : "text-white/30 border border-transparent"
-                    }`}
-                >
-                  Build Mode
-                </button>
-              </div>
-            )} */}
           </div>
 
           <div className="flex items-center gap-2">
-            <PromptInputAction tooltip={isListening ? "Listening... Click to stop" : "Voice Input"}>
+            <Tooltip text={isListening ? "Listening... Click to stop" : "Voice Input"}>
               <button
                 onClick={toggleListening}
                 className={`flex items-center justify-center w-8 h-8 border-none rounded-md cursor-pointer transition-colors duration-150 ${isListening
@@ -244,10 +161,10 @@ export function AgentPromptInput({
               >
                 <Mic size={14} className={isListening ? "animate-pulse" : ""} />
               </button>
-            </PromptInputAction>
+            </Tooltip>
 
             {isLoading && onStop ? (
-              <PromptInputAction tooltip="Stop generating">
+              <Tooltip text="Stop generating">
                 <button
                   onClick={onStop}
                   aria-label="Stop generating"
@@ -255,9 +172,9 @@ export function AgentPromptInput({
                 >
                   <Square size={14} className="fill-white text-white" />
                 </button>
-              </PromptInputAction>
+              </Tooltip>
             ) : (
-              <PromptInputAction tooltip="Send to Agent">
+              <Tooltip text="Send to Agent">
                 <button
                   onClick={onSubmit}
                   disabled={!value.trim() || isLoading}
@@ -265,11 +182,11 @@ export function AgentPromptInput({
                 >
                   <ArrowUp size={18} />
                 </button>
-              </PromptInputAction>
+              </Tooltip>
             )}
           </div>
-        </PromptInputActions>
-      </PromptInput>
+        </div>
+      </div>
     </div>
   );
 }

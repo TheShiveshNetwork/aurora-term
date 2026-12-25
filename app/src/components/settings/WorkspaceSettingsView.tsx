@@ -1,5 +1,4 @@
-import React, { useContext } from "react";
-import { SettingsContext, SectionTitle, FieldRow } from "./SettingsShared";
+import { useSettings, SectionTitle, FieldRow } from "./SettingsShared";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
 import { Button } from "../ui/Button";
 
@@ -9,9 +8,7 @@ const GIT_GUI_OPTIONS = [
 ] as const;
 
 export default function WorkspaceSettingsView() {
-  const context = useContext(SettingsContext);
-  if (!context) return null;
-  const { draft, updateDraft } = context;
+  const { draft, updateDraft } = useSettings();
 
   const gitGuiMode = draft.config.editor.git_gui_mode;
   const restoreTabs = draft.config.terminal.restore_tabs;

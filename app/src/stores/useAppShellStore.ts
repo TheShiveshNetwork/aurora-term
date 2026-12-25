@@ -14,7 +14,6 @@ export type SideSection = "folders" | "open-tabs" | "outline" | "timeline" | "gi
 
 interface AppShellStore {
   sidebarCollapsed: boolean;
-  showSettings: boolean;
   showAiBar: boolean;
   chatInputOpen: boolean;
   fileChatInputOpen: boolean;
@@ -22,7 +21,8 @@ interface AppShellStore {
   tabBarVisible: boolean;
   viewMode: AppViewMode;
   contextMenu: AppContextMenu;
-  pendingCloseTabId: string | null;
+  /** Closing these tabs waits for an answer about their unsaved changes. */
+  unsavedTabIds: string[];
   lastActiveTerminalId: string | null;
   lastActiveFileId: string | null;
   projectDir: string;
@@ -33,43 +33,34 @@ interface AppShellStore {
   shellHistory: string[];
   commandInputs: Record<string, string>;
   interactedSessions: Record<string, true>;
-  isCwdLoading: boolean;
   bootstrapReady: boolean;
   sectionVisibility: Record<SideSection, boolean>;
 
-  setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebarCollapsed: () => void;
-  setShowSettings: (show: boolean) => void;
   setShowAiBar: (show: boolean) => void;
   setChatInputOpen: (open: boolean) => void;
   toggleChatInputOpen: () => void;
-  setFileChatInputOpen: (open: boolean) => void;
   toggleFileChatInputOpen: () => void;
   setShowMenuDropdown: (show: boolean) => void;
-  toggleShowMenuDropdown: () => void;
-  setTabBarVisible: (visible: boolean) => void;
   toggleTabBarVisible: () => void;
   setViewMode: (mode: AppViewMode) => void;
   setContextMenu: (menu: AppContextMenu) => void;
   clearContextMenu: () => void;
-  setPendingCloseTabId: (tabId: string | null) => void;
+  setUnsavedTabIds: (tabIds: string[]) => void;
+  /** Drops what is kept for a session whose tab is closed. */
+  forgetSession: (sessionId: string) => void;
   setLastActiveTerminalId: (tabId: string | null) => void;
   setLastActiveFileId: (tabId: string | null) => void;
   setProjectDir: (path: string) => void;
-  setCwd: (cwd: string) => void;
-  setCwdAbsolute: (cwdAbsolute: string) => void;
   setWorkspaceCwd: (cwdAbsolute: string) => void;
   setSessionCwd: (sessionId: string, cwd: string) => void;
   setShellHistory: (history: string[]) => void;
   setCommandInput: (sessionId: string, value: string) => void;
   appendCommandInput: (sessionId: string, value: string) => void;
-  clearCommandInput: (sessionId: string) => void;
   markSessionInteracted: (sessionId: string) => void;
   clearSessionInteracted: (sessionId: string) => void;
-  setIsCwdLoading: (loading: boolean) => void;
   setBootstrapReady: (ready: boolean) => void;
   toggleSection: (section: SideSection) => void;
-  setSectionVisibility: (sections: Partial<Record<SideSection, boolean>>) => void;
 }
 
 function workspaceLabel(cwdAbsolute: string): string {
@@ -79,7 +70,6 @@ function workspaceLabel(cwdAbsolute: string): string {
 
 export const useAppShellStore = create<AppShellStore>((set) => ({
   sidebarCollapsed: false,
-  showSettings: false,
   showAiBar: false,
   chatInputOpen: true,
   fileChatInputOpen: true,
@@ -87,7 +77,7 @@ export const useAppShellStore = create<AppShellStore>((set) => ({
   tabBarVisible: true,
   viewMode: "terminal",
   contextMenu: null,
-  pendingCloseTabId: null,
+  unsavedTabIds: [],
   lastActiveTerminalId: null,
   lastActiveFileId: null,
   projectDir: "",
@@ -98,7 +88,6 @@ export const useAppShellStore = create<AppShellStore>((set) => ({
   shellHistory: [],
   commandInputs: {},
   interactedSessions: {},
-  isCwdLoading: false,
   bootstrapReady: false,
   sectionVisibility: {
     folders: true,
@@ -108,30 +97,30 @@ export const useAppShellStore = create<AppShellStore>((set) => ({
     git: false,
   },
 
-  setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
   toggleSidebarCollapsed: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
-  setShowSettings: (show) => set({ showSettings: show }),
   setShowAiBar: (show) => set({ showAiBar: show }),
   setChatInputOpen: (chatInputOpen) => set({ chatInputOpen }),
   toggleChatInputOpen: () => set((state) => ({ chatInputOpen: !state.chatInputOpen })),
-  setFileChatInputOpen: (fileChatInputOpen) => set({ fileChatInputOpen }),
   toggleFileChatInputOpen: () => set((state) => ({ fileChatInputOpen: !state.fileChatInputOpen })),
   setShowMenuDropdown: (show) => set({ showMenuDropdown: show }),
-  toggleShowMenuDropdown: () => set((state) => ({ showMenuDropdown: !state.showMenuDropdown })),
-  setTabBarVisible: (visible) => set({ tabBarVisible: visible }),
   toggleTabBarVisible: () => set((state) => ({ tabBarVisible: !state.tabBarVisible })),
   setViewMode: (mode) => set({ viewMode: mode }),
   setContextMenu: (contextMenu) => set({ contextMenu }),
   clearContextMenu: () => set({ contextMenu: null }),
-  setPendingCloseTabId: (pendingCloseTabId) => set({ pendingCloseTabId }),
+  setUnsavedTabIds: (unsavedTabIds) => set({ unsavedTabIds }),
+  forgetSession: (sessionId) =>
+    set((state) => {
+      const { [sessionId]: _cwd, ...sessionCwds } = state.sessionCwds;
+      const { [sessionId]: _input, ...commandInputs } = state.commandInputs;
+      const { [sessionId]: _interacted, ...interactedSessions } = state.interactedSessions;
+      return { sessionCwds, commandInputs, interactedSessions };
+    }),
   setLastActiveTerminalId: (lastActiveTerminalId) => set({ lastActiveTerminalId }),
   setLastActiveFileId: (lastActiveFileId) => set({ lastActiveFileId }),
   setProjectDir: (path) => set({
     projectDir: path,
     projectDirLabel: path ? workspaceLabel(path) : "",
   }),
-  setCwd: (cwd) => set({ cwd }),
-  setCwdAbsolute: (cwdAbsolute) => set({ cwdAbsolute }),
   setWorkspaceCwd: (cwdAbsolute) =>
     set({ cwdAbsolute, cwd: workspaceLabel(cwdAbsolute) }),
   setSessionCwd: (sessionId, cwd) =>
@@ -156,12 +145,6 @@ export const useAppShellStore = create<AppShellStore>((set) => ({
         [sessionId]: (state.commandInputs[sessionId] || "") + value,
       },
     })),
-  clearCommandInput: (sessionId) =>
-    set((state) => {
-      const copy = { ...state.commandInputs };
-      delete copy[sessionId];
-      return { commandInputs: copy };
-    }),
   markSessionInteracted: (sessionId) =>
     set((state) => ({
       interactedSessions: {
@@ -175,20 +158,12 @@ export const useAppShellStore = create<AppShellStore>((set) => ({
       delete copy[sessionId];
       return { interactedSessions: copy };
     }),
-  setIsCwdLoading: (isCwdLoading) => set({ isCwdLoading }),
   setBootstrapReady: (bootstrapReady) => set({ bootstrapReady }),
   toggleSection: (section) =>
     set((state) => ({
       sectionVisibility: {
         ...state.sectionVisibility,
         [section]: !state.sectionVisibility[section],
-      },
-    })),
-  setSectionVisibility: (sections) =>
-    set((state) => ({
-      sectionVisibility: {
-        ...state.sectionVisibility,
-        ...sections,
       },
     })),
 }));

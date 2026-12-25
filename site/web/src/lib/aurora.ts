@@ -1,4 +1,4 @@
-// Web → desktop auth handoff helpers.
+// Web to desktop auth handoff helpers.
 //
 // The web app authenticates the user with Supabase directly, then hands the
 // resulting session tokens to the desktop app via a deep link
@@ -9,6 +9,7 @@ import { supabase } from "./supabaseClient";
 import { WEB_URL } from "./appConfig";
 import type { Session } from "@supabase/supabase-js";
 
+// Fixed, and not from the URL: the tokens of the session go to this address.
 const DEEP_LINK = "aurora://auth/callback";
 
 // Supabase may return the auth response either in the query string (PKCE
@@ -23,16 +24,8 @@ function urlParams(): URLSearchParams {
   return merged;
 }
 
-// The desktop passes its deep-link scheme through `?scheme=` (or `#scheme=`)
-// so the handoff targets the right app (defaults to the canonical aurora://).
-export function getScheme(): string {
-  const scheme = urlParams().get("scheme");
-  return scheme ?? DEEP_LINK;
-}
-
 export async function startOAuth(provider: "google" | "github"): Promise<string> {
-  const scheme = getScheme();
-  const redirectTo = `${WEB_URL}/auth/callback?scheme=${encodeURIComponent(scheme)}`;
+  const redirectTo = `${WEB_URL}/auth/callback`;
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider,
     options: { redirectTo },
@@ -74,11 +67,9 @@ export function handoffToApp(session: {
   access_token: string;
   refresh_token: string;
 }): void {
-  const scheme = getScheme();
-  const base = scheme.split("?")[0];
   const hash = new URLSearchParams({
     access_token: session.access_token,
     refresh_token: session.refresh_token,
   }).toString();
-  location.href = `${base}#${hash}`;
+  location.href = `${DEEP_LINK}#${hash}`;
 }

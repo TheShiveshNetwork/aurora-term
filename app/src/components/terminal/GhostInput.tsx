@@ -1,438 +1,179 @@
-import React, {
-  useRef,
-  useState,
-  useLayoutEffect,
-  useEffect,
-  useCallback,
-  KeyboardEvent,
-  SubmitEvent,
-} from "react";
-import { useBlockStore } from "../../stores/useBlockStore";
-import { useSessionStore } from "../../stores/useSessionStore";
-import { useAppShellStore } from "../../stores/useAppShellStore";
-import { pty, system } from "../../lib/ipc";
-import type { InputMode } from "../../lib/nlClassifier";
+import { type ChangeEvent, type KeyboardEvent, type SubmitEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useGhostCompletion } from "../../hooks/useGhostCompletion";
 import { useHistoryNavigation } from "../../hooks/useHistoryNavigation";
-import { SlashMenu, SlashMenuHandle } from "./SlashMenu";
+import { interruptCommand } from "../../lib/terminal/commands";
+import { useBlockStore } from "../../stores/useBlockStore";
+import { SlashMenu, type SlashMenuHandle } from "./SlashMenu";
 
-function computeGhost(input: string, history: string[]): string {
-  if (!input.trim()) return "";
-  const lower = input.toLowerCase();
-
-  for (let i = history.length - 1; i >= 0; i--) {
-    const h = history[i];
-    if (h.toLowerCase().startsWith(lower) && h.length > input.length) {
-      return h.slice(input.length);
-    }
-  }
-
-  return "";
-}
-
-function getTokenBeforeCaret(textBeforeCaret: string): string {
-  if (!textBeforeCaret) return "";
-  if (/\s$/.test(textBeforeCaret)) return "";
-  const m = textBeforeCaret.match(/[^\s]+$/);
-  return m ? m[0] : "";
-}
-
-function getTokenIndex(textBeforeCaret: string): number {
-  const trimmed = textBeforeCaret.trim();
-  if (!trimmed) return 0;
-  const tokens = trimmed.split(/\s+/);
-  if (/\s$/.test(textBeforeCaret)) return tokens.length;
-  return tokens.length - 1;
-}
-
-function splitPathToken(token: string): { dirPart: string; prefix: string } {
-  const idxSlash = token.lastIndexOf("/");
-  const idxBack = token.lastIndexOf("\\");
-  const idx = Math.max(idxSlash, idxBack);
-  if (idx >= 0) return { dirPart: token.slice(0, idx + 1), prefix: token.slice(idx + 1) };
-  return { dirPart: "", prefix: token };
-}
-
-function resolveDirPart(cwd: string, dirPart: string): string {
-  if (!dirPart) return cwd;
-  const normCwd = cwd.replace(/\\/g, "/");
-  let normDir = dirPart.replace(/\\/g, "/");
-  if (normDir.startsWith("~/")) return cwd;
-  if (/^[A-Za-z]:\//.test(normDir) || normDir.startsWith("/")) {
-    return normDir.replace(/\/+$/, "") || "/";
-  }
-  let combined = normCwd.replace(/\/+$/, "") + "/" + normDir;
-  const isAbsolute = combined.startsWith("/");
-  const parts = combined.split("/").filter((p) => p !== "");
-  const stack: string[] = [];
-  const hasDrive = /^[A-Za-z]:$/.test(parts[0] ?? "");
-  for (const p of parts) {
-    if (p === ".") continue;
-    if (p === "..") {
-      if (stack.length && stack[stack.length - 1] !== "..") stack.pop();
-      else if (!isAbsolute && !hasDrive) stack.push("..");
-    } else stack.push(p);
-  }
-  let resolved = (isAbsolute ? "/" : "") + stack.join("/");
-  if (hasDrive) resolved = stack.join("/");
-  if (cwd.includes("\\") && !cwd.includes("/")) resolved = resolved.replace(/\//g, "\\");
-  return resolved.replace(/\/+$/, "") || (isAbsolute ? "/" : ".");
-}
+const SLASH_COMMAND = /(^|\s)\/(\w*)$/;
+const MAX_HEIGHT = 350;
+const TEXT_CLASS = "font-code-base text-sm font-normal leading-[22px]";
 
 interface GhostInputProps {
-  sessionId?: string | null;
+  sessionId: string;
   value: string;
   onChange: (value: string) => void;
-  onSubmit: (e: SubmitEvent<HTMLFormElement>) => void;
+  onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
+  /** Starts with the oldest command. */
   history: string[];
-  placeholder?: string;
+  /** The folder in which file names are completed. */
+  cwd: string;
+  /** Prompts for the agent have no history and no completion. */
+  variant: "command" | "prompt";
+  placeholder: string;
   className?: string;
-  inputClassName?: string;
-  inputMode?: InputMode;
-  variant?: "command" | "prompt";
-  onSlashOpenChange?: (open: boolean) => void;
+  onSlashOpenChange: (open: boolean) => void;
 }
 
+/** The text field of the command bar, with a proposal in gray behind the text. */
 export function GhostInput({
-  sessionId = null,
+  sessionId,
   value,
   onChange,
   onSubmit,
   history,
-  placeholder = "Type a command or describe goal...",
+  cwd,
+  variant,
+  placeholder,
   className = "",
-  inputClassName = "",
-  inputMode = "unknown",
-  variant = "command",
   onSlashOpenChange,
 }: GhostInputProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const mirrorRef = useRef<HTMLSpanElement>(null);
   const slashMenuRef = useRef<SlashMenuHandle>(null);
-  const slashEscapedRef = useRef<string | null>(null);
-  const textMetricsClass = "font-code-base text-sm font-normal leading-[22px]";
+  const [ghostLeft, setGhostLeft] = useState(0);
+  /** The text for which the user closed the slash menu. */
+  const [dismissedValue, setDismissedValue] = useState<string | null>(null);
 
-  const caret = inputRef.current ? (inputRef.current.selectionStart ?? value.length) : value.length;
-  const textBeforeCaret = value.slice(0, caret);
-  const slashMatch = textBeforeCaret.match(/(?:^|\s)\/(\w*)$/);
-  const slashQuery = slashMatch ? slashMatch[1] : "";
-  const slashOpen = !!slashMatch && slashEscapedRef.current !== value;
+  const isCommand = variant === "command";
+  const { navigateUp, navigateDown, reset } = useHistoryNavigation(history);
+
+  const caret = inputRef.current?.selectionStart ?? value.length;
+  const slashQuery = SLASH_COMMAND.exec(value.slice(0, caret))?.[2];
+  const slashOpen = slashQuery !== undefined && dismissedValue !== value;
+
+  const completion = useGhostCompletion(value, history, cwd, isCommand);
+  const ghost = caret >= value.length ? completion : "";
+
+  useEffect(() => onSlashOpenChange(slashOpen), [slashOpen, onSlashOpenChange]);
 
   useEffect(() => {
-    onSlashOpenChange?.(slashOpen);
-  }, [slashOpen, onSlashOpenChange]);
-
-  useEffect(() => {
-    const handleFocus = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      if (!detail || detail.sessionId === sessionId) {
-        inputRef.current?.focus();
-      }
+    const handleFocus = (event: Event) => {
+      if ((event as CustomEvent<{ sessionId: string }>).detail.sessionId === sessionId) inputRef.current?.focus();
     };
     window.addEventListener("aurora-focus-terminal-input", handleFocus);
     return () => window.removeEventListener("aurora-focus-terminal-input", handleFocus);
   }, [sessionId]);
 
-  const { navigateUp, navigateDown, reset } = useHistoryNavigation(history);
-
-  const uniqueHistory = [...new Set(history.filter(Boolean).map(cmd => cmd.replace(/[`\\]+$/, '').trim()))];
-
-  const sessionCwds = useAppShellStore((s) => s.sessionCwds);
-  const cwdAbsolute = useAppShellStore((s) => s.cwdAbsolute);
-  const projectDir = useAppShellStore((s) => s.projectDir);
-  const effectiveCwd = sessionId ? (sessionCwds[sessionId] || projectDir || cwdAbsolute) : (projectDir || cwdAbsolute);
-
-  const [pathGhost, setPathGhost] = useState("");
-
   useEffect(() => {
-    if (variant === "prompt") {
-      setPathGhost("");
-      return;
-    }
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      const el = inputRef.current;
-      const c = el ? (el.selectionStart ?? value.length) : value.length;
-      const ce = el ? (el.selectionEnd ?? value.length) : value.length;
-      if (c !== ce || c !== value.length) {
-        if (!cancelled) setPathGhost("");
-        return;
-      }
-      const tbc = value.slice(0, c);
-      const token = getTokenBeforeCaret(tbc);
-      const tokenIdx = getTokenIndex(tbc);
-      const isTrailingSpace = /\s$/.test(tbc);
-      const effectiveToken = isTrailingSpace ? "" : token;
-      const shouldTryPath = (() => {
-        if (tokenIdx > 0) return true;
-        if (effectiveToken.includes("/") || effectiveToken.includes("\\") || effectiveToken.startsWith("./") || effectiveToken.startsWith("../") || effectiveToken.startsWith("~/") || effectiveToken.startsWith(".")) return true;
-        return false;
-      })();
-      if (!shouldTryPath || !effectiveCwd) {
-        if (!cancelled) setPathGhost("");
-        return;
-      }
-      const { dirPart, prefix } = splitPathToken(effectiveToken);
-      const targetDir = resolveDirPart(effectiveCwd, dirPart);
-      try {
-        const entries = await system.readDir(targetDir);
-        const prefixLower = prefix.toLowerCase();
-        const showDotfiles = prefix.startsWith(".");
-        let filtered = entries.filter((e) => {
-          if (!showDotfiles && e.name.startsWith(".")) return false;
-          return e.name.toLowerCase().startsWith(prefixLower);
-        });
-        filtered.sort((a, b) => {
-          if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-          return a.name.localeCompare(b.name);
-        });
-        if (filtered.length === 0 || cancelled) {
-          if (!cancelled) setPathGhost("");
-          return;
-        }
-        const best = filtered[0];
-        const remainder = best.name.slice(prefix.length) + (best.is_dir ? "/" : "");
-        if (!remainder || cancelled) {
-          if (!cancelled) setPathGhost("");
-          return;
-        }
-        setPathGhost(remainder);
-      } catch {
-        if (!cancelled) setPathGhost("");
-      }
-    }, 90);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [value, effectiveCwd, variant]);
-
-  const historyGhost = variant === "prompt" ? "" : computeGhost(value, uniqueHistory);
-  const caretAtEnd = (() => {
-    const el = inputRef.current;
-    if (!el) return true;
-    const s = el.selectionStart ?? value.length;
-    const e = el.selectionEnd ?? value.length;
-    return s === e && s === value.length;
-  })();
-  const ghost = variant === "prompt" ? "" : caretAtEnd ? (pathGhost || historyGhost) : "";
-
-  const acceptGhostCompletion = useCallback(() => {
-    if (!ghost) return false;
-    const inputEl = inputRef.current;
-    if (!inputEl) return false;
-
-    const selectionStart = inputEl.selectionStart ?? value.length;
-    const selectionEnd = inputEl.selectionEnd ?? value.length;
-    if (selectionStart !== selectionEnd || selectionEnd !== value.length) {
-      return false;
-    }
-
-    const nextValue = value + ghost;
-    onChange(nextValue);
-    reset();
-
-    requestAnimationFrame(() => {
-      inputRef.current?.setSelectionRange(nextValue.length, nextValue.length);
-    });
-
-    return true;
-  }, [ghost, onChange, value, reset]);
-
-  const handleInsertSlash = useCallback(
-    (text: string) => {
-      const el = inputRef.current;
-      const pos = el ? (el.selectionStart ?? value.length) : value.length;
-      const before = value.slice(0, pos);
-      const after = value.slice(pos);
-      const m = before.match(/(?:^|\s)\/(\w*)$/);
-      if (!m || m.index === undefined) {
-        onChange(value);
-        return;
-      }
-      const replaced = before.slice(0, m.index) + m[0].replace(/\/\w*$/, text);
-      const next = replaced + after;
-      onChange(next);
-      reset();
-      requestAnimationFrame(() => {
-        inputRef.current?.setSelectionRange(replaced.length, replaced.length);
-      });
-    },
-    [onChange, reset, value]
-  );
-
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      const slashCount = slashOpen ? slashMenuRef.current?.count() ?? 0 : 0;
-      if (slashOpen) {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          slashEscapedRef.current = value;
-          return;
-        }
-        if (!e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
-          if (e.key === "ArrowDown") {
-            e.preventDefault();
-            slashMenuRef.current?.move(1);
-            return;
-          }
-          if (e.key === "ArrowUp") {
-            e.preventDefault();
-            slashMenuRef.current?.move(-1);
-            return;
-          }
-          if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey && slashCount > 0) {
-            e.preventDefault();
-            slashMenuRef.current?.selectHighlighted();
-            return;
-          }
-        }
-      }
-
-      if (e.key === "c" && e.ctrlKey) {
-        const runningBlockId = sessionId ? useBlockStore.getState().runningBlockId[sessionId] : null;
-        if (sessionId && runningBlockId) {
-          e.preventDefault();
-          pty.write(sessionId, "\u0003").catch(console.error);
-          useSessionStore.getState().setSessionBusy(sessionId, false);
-
-          useBlockStore.getState().updateBlock(sessionId, runningBlockId, {
-            status: "cancelled",
-            finished_at: Date.now(),
-          });
-          useBlockStore.getState().setRunningBlockId(sessionId, null);
-          return;
-        }
-      }
-
-      if (e.key === "Tab") {
-        if (variant === "prompt") return;
-        e.preventDefault();
-        acceptGhostCompletion();
-        return;
-      }
-
-      if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        if (acceptGhostCompletion()) {
-          e.preventDefault();
-        }
-        return;
-      }
-
-      if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) {
-        return;
-      }
-
-      if (variant === "prompt") {
-        return;
-      }
-
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        const newValue = navigateUp(value);
-        onChange(newValue);
-        return;
-      }
-
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        const newValue = navigateDown(value);
-        onChange(newValue);
-        return;
-      }
-
-      // Enter submits, Shift+Enter inserts newline
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        const form = inputRef.current?.closest("form");
-        if (form) form.requestSubmit();
-        return;
-      }
-
-      if (
-        e.key !== "Shift" &&
-        e.key !== "Control" &&
-        e.key !== "Alt" &&
-        e.key !== "Meta" &&
-        e.key !== "CapsLock"
-      ) {
-        reset();
-      }
-    },
-    [acceptGhostCompletion, navigateUp, navigateDown, reset, onChange, value, sessionId, slashOpen]
-  );
-
-  const handlePaste = useCallback(
-    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      e.preventDefault();
-      const rawText = e.clipboardData.getData("text/plain");
-      const el = inputRef.current;
-      if (!el) return;
-
-      const start = el.selectionStart ?? value.length;
-      const end = el.selectionEnd ?? value.length;
-      const next = value.slice(0, start) + rawText + value.slice(end);
-      onChange(next);
-
-      requestAnimationFrame(() => {
-        if (inputRef.current) {
-          const pos = start + rawText.length;
-          inputRef.current.setSelectionRange(pos, pos);
-        }
-      });
-    },
-    [value, onChange]
-  );
-
-  const handleChange = useCallback(
-    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-      reset();
-      const next = e.target.value;
-      const pos = e.target.selectionStart ?? next.length;
-      if (!next.slice(0, pos).match(/(?:^|\s)\/(\w*)$/)) {
-        slashEscapedRef.current = null;
-      }
-      onChange(next);
-    },
-    [onChange, reset]
-  );
-
-  const [ghostLeft, setGhostLeft] = useState(0);
-  const TA_MAX_HEIGHT = 350;
-
-  useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    const newHeight = Math.min(el.scrollHeight, TA_MAX_HEIGHT);
-    el.style.height = `${newHeight}px`;
-    el.style.overflowY = el.scrollHeight > TA_MAX_HEIGHT ? "auto" : "hidden";
+    const input = inputRef.current;
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, MAX_HEIGHT)}px`;
+    input.style.overflowY = input.scrollHeight > MAX_HEIGHT ? "auto" : "hidden";
   }, [value]);
 
   useLayoutEffect(() => {
-    const mirrorEl = mirrorRef.current;
-    if (!mirrorEl) return;
-    const measuredWidth = mirrorEl.getBoundingClientRect().width;
-    setGhostLeft((prev) => (Math.abs(prev - measuredWidth) < 0.5 ? prev : measuredWidth));
+    if (mirrorRef.current) setGhostLeft(mirrorRef.current.getBoundingClientRect().width);
   }, [value]);
 
-  const handleWrapperClick = useCallback(() => {
-    inputRef.current?.focus();
-  }, []);
-
-  const handleFormSubmit = useCallback((e: React.SubmitEvent<HTMLFormElement>) => {
+  const replaceText = (text: string, newCaret: number) => {
+    onChange(text);
     reset();
-    onSubmit(e);
-  }, [reset, onSubmit]);
+    requestAnimationFrame(() => inputRef.current?.setSelectionRange(newCaret, newCaret));
+  };
+
+  const acceptGhost = (): boolean => {
+    const input = inputRef.current;
+    if (!ghost || !input || input.selectionStart !== value.length || input.selectionEnd !== value.length) return false;
+    replaceText(value + ghost, value.length + ghost.length);
+    return true;
+  };
+
+  const insertSlashCommand = (command: string) => {
+    const position = inputRef.current?.selectionStart ?? value.length;
+    // As a function, because `$` in a replacement text has a meaning.
+    const before = value.slice(0, position).replace(SLASH_COMMAND, (_, space: string) => space + command);
+    replaceText(before + value.slice(position), before.length);
+  };
+
+  /** Returns whether the menu used the key. */
+  const handleSlashMenuKey = (event: KeyboardEvent): boolean => {
+    const menu = slashMenuRef.current;
+    if (event.key === "Escape") {
+      setDismissedValue(value);
+      return true;
+    }
+    if (!menu || menu.count() === 0) return false;
+    if (event.key === "ArrowDown") menu.move(1);
+    else if (event.key === "ArrowUp") menu.move(-1);
+    else if (event.key === "Tab" || event.key === "Enter") menu.selectHighlighted();
+    else return false;
+    return true;
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Enter also ends the input of Chinese, Japanese and Korean characters.
+    if (event.nativeEvent.isComposing) return;
+
+    if (event.key === "c" && event.ctrlKey && isCommand) {
+      const input = event.currentTarget;
+      const hasSelection = input.selectionStart !== input.selectionEnd;
+      if (hasSelection || !useBlockStore.getState().runningBlockId[sessionId]) return;
+      event.preventDefault();
+      interruptCommand(sessionId);
+      return;
+    }
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+
+    if (slashOpen && handleSlashMenuKey(event)) {
+      event.preventDefault();
+      return;
+    }
+    if (!isCommand) return;
+
+    switch (event.key) {
+      case "Tab":
+        event.preventDefault();
+        acceptGhost();
+        break;
+      case "ArrowRight":
+        if (acceptGhost()) event.preventDefault();
+        break;
+      case "ArrowUp":
+        event.preventDefault();
+        onChange(navigateUp(value));
+        break;
+      case "ArrowDown":
+        event.preventDefault();
+        onChange(navigateDown(value));
+        break;
+      case "Enter":
+        event.preventDefault();
+        event.currentTarget.form?.requestSubmit();
+        break;
+    }
+  };
+
+  const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    reset();
+    onChange(event.target.value);
+  };
+
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
+    reset();
+    onSubmit(event);
+  };
 
   return (
-    <form onSubmit={handleFormSubmit} className={`ghost-input flex items-start ${className}`} onClick={handleWrapperClick}>
+    <form onSubmit={handleSubmit} className={`ghost-input flex items-start ${className}`} onClick={() => inputRef.current?.focus()}>
       <div className="relative flex-1 flex items-start overflow-hidden">
         <span
           ref={mirrorRef}
           aria-hidden="true"
-          className={`invisible pointer-events-none absolute left-5 top-3 whitespace-pre ${textMetricsClass}`}
+          className={`invisible pointer-events-none absolute left-5 top-3 whitespace-pre ${TEXT_CLASS}`}
         >
-          {value || ""}
+          {value}
         </span>
 
         <textarea
@@ -440,7 +181,6 @@ export function GhostInput({
           value={value}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
           placeholder={placeholder}
           autoComplete="off"
           autoCorrect="off"
@@ -448,14 +188,14 @@ export function GhostInput({
           spellCheck={false}
           rows={1}
           wrap="soft"
-          className={`aurora-ta w-full bg-transparent border-none focus:ring-0 mt-4 pb-1 px-5 placeholder:text-outline/80 outline-none text-on-surface relative z-10 resize-none overflow-x-hidden whitespace-pre-wrap break-words ${textMetricsClass} ${inputClassName}`}
-          style={{ maxHeight: `${TA_MAX_HEIGHT}px` }}
+          className={`aurora-ta w-full bg-transparent border-none focus:ring-0 mt-4 pb-1 px-5 placeholder:text-outline/80 outline-none text-on-surface relative z-10 resize-none overflow-x-hidden whitespace-pre-wrap break-words ${TEXT_CLASS}`}
+          style={{ maxHeight: `${MAX_HEIGHT}px` }}
         />
 
         {ghost && (
           <span
             aria-hidden="true"
-            className={`pointer-events-none absolute left-[var(--ghost-left)] top-4 pb-1 z-0 select-none whitespace-pre ${textMetricsClass} text-on-surface-variant/40`}
+            className={`pointer-events-none absolute left-[var(--ghost-left)] top-4 pb-1 z-0 select-none whitespace-pre ${TEXT_CLASS} text-on-surface-variant/40`}
             style={{ ["--ghost-left" as string]: `${20 + ghostLeft}px` }}
           >
             {ghost}
@@ -465,9 +205,9 @@ export function GhostInput({
         <SlashMenu
           ref={slashMenuRef}
           open={slashOpen}
-          filter={slashQuery}
+          filter={slashQuery ?? ""}
           inputRef={inputRef}
-          onInsert={handleInsertSlash}
+          onInsert={insertSlashCommand}
         />
       </div>
     </form>

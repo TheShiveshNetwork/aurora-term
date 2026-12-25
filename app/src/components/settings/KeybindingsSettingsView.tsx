@@ -1,23 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useContext } from "react";
-import { SettingsContext, SectionTitle } from "./SettingsShared";
+import React, { useEffect, useRef, useState } from "react";
+import { useSettings, SectionTitle } from "./SettingsShared";
 import { Pencil, RotateCw, Search, X } from "lucide-react";
-import { DEFAULT_KEYBINDINGS, getEffectiveKeybinding, type KeybindingDef } from "../../lib/keybindings";
+import {
+  DEFAULT_KEYBINDINGS,
+  formatKeybinding,
+  getEffectiveKeybinding,
+  type KeybindingDef,
+  pressedKeybinding,
+} from "../../lib/keybindings";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
 
-// Shared grid template for header + rows so columns align exactly.
-// Command is the flexible column (minmax(0, Xfr)); the others scale
-// proportionally with the container width (fr shares) while keeping a
-// usable minimum. The "When" column only exists at sm+ (4 tracks below,
-// 5 tracks at sm+), matching the `hidden sm:block` cells.
+// Shared by the header and the rows, so that their columns align.
 const tableGrid =
   "grid grid-cols-[24px_minmax(0,4fr)_minmax(96px,1.8fr)_minmax(52px,1fr)] sm:grid-cols-[24px_minmax(0,4fr)_minmax(96px,1.8fr)_minmax(64px,1.2fr)_minmax(52px,1fr)]";
 
 export default function KeybindingsSettingsView() {
-  const context = useContext(SettingsContext);
-  if (!context) return null;
-  const { draft, updateDraft } = context;
-
+  const { draft, updateDraft } = useSettings();
   const keybindingOverrides = draft.config.keybindings.overrides;
 
   const setKeybindingOverride = (id: string, keys: string) => {
@@ -33,71 +32,29 @@ export default function KeybindingsSettingsView() {
   };
 
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search), 150);
-    return () => clearTimeout(timer);
-  }, [search]);
+  /** Pressing a shortcut searches for it. */
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const pressed = pressedKeybinding(e);
+    if (!pressed?.includes("+") || ["Escape", "Enter", "Tab"].includes(e.key)) return;
+    // Capital letters and AltGr characters are normal text.
+    if (e.key.length === 1 && (!(e.ctrlKey || e.metaKey || e.altKey) || e.getModifierState("AltGraph"))) return;
+    // Editing the search text itself.
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && "acvxyz".includes(e.key.toLowerCase())) return;
+    if (["ArrowLeft", "ArrowRight", "Home", "End", "Backspace", "Delete"].includes(e.key)) return;
+    e.preventDefault();
+    setSearch(pressed);
+  };
 
-  const handleSearchKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
-    const hasMod = e.ctrlKey || e.metaKey;
-    const hasShift = e.shiftKey;
-    const hasAlt = e.altKey;
+  const getKeys = (kb: KeybindingDef) => getEffectiveKeybinding(kb.id, keybindingOverrides);
 
-    if (hasMod || hasShift || hasAlt) {
-      if (e.key === "Control" || e.key === "Shift" || e.key === "Alt" || e.key === "Meta") return;
-      if (e.key === "Escape" || e.key === "Enter" || e.key === "Tab") return;
-
-      e.preventDefault();
-
-      const parts: string[] = [];
-      if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
-      if (e.shiftKey) parts.push("Shift");
-      if (e.altKey) parts.push("Alt");
-
-      let key = e.key;
-      if (key === " ") key = "Space";
-      else if (key.length === 1) key = key.toUpperCase();
-      else if (key === "ArrowUp") key = "Up";
-      else if (key === "ArrowDown") key = "Down";
-      else if (key === "ArrowLeft") key = "Left";
-      else if (key === "ArrowRight") key = "Right";
-      else key = key.charAt(0).toUpperCase() + key.slice(1);
-
-      parts.push(key);
-      setSearch(parts.join("+"));
-    }
-  }, []);
-
-  const filtered = useMemo(() => {
-    const q = debouncedSearch.toLowerCase();
-    if (!q) return DEFAULT_KEYBINDINGS;
-    return DEFAULT_KEYBINDINGS.filter((kb) => {
-      const keys = getEffectiveKeybinding(kb.id, keybindingOverrides);
-      return (
-        kb.command.toLowerCase().includes(q) ||
-        keys.toLowerCase().includes(q) ||
-        kb.when.toLowerCase().includes(q)
-      );
-    });
-  }, [debouncedSearch, keybindingOverrides]);
-
-  const getKeys = useCallback(
-    (kb: KeybindingDef) => getEffectiveKeybinding(kb.id, keybindingOverrides),
-    [keybindingOverrides],
+  const query = search.toLowerCase();
+  const filtered = DEFAULT_KEYBINDINGS.filter((kb) =>
+    [kb.command, getKeys(kb), kb.when].some((text) => text.toLowerCase().includes(query)),
   );
 
-  const getSource = useCallback(
-    (kb: KeybindingDef) =>
-      keybindingOverrides[kb.id] ? ("changed" as const) : ("system" as const),
-    [keybindingOverrides],
-  );
-
-  const editingKb = editingId
-    ? DEFAULT_KEYBINDINGS.find((k) => k.id === editingId)!
-    : null;
+  const editingKb = DEFAULT_KEYBINDINGS.find((kb) => kb.id === editingId);
 
   return (
     <div className="space-y-4" id="setting-keybindings">
@@ -144,7 +101,6 @@ export default function KeybindingsSettingsView() {
             ) : (
               filtered.map((kb) => {
                 const keys = getKeys(kb);
-                const source = getSource(kb);
                 return (
                   <div key={kb.id} className={`items-center overflow-hidden text-[12px] px-3 py-2 group transition-colors border-b border-white/4 ${tableGrid}`}>
                     <Button
@@ -172,7 +128,7 @@ export default function KeybindingsSettingsView() {
                     </div>
 
                     <div className="min-w-0 flex justify-start">
-                      {source === "changed" ? (
+                      {keybindingOverrides[kb.id] ? (
                         <span className="text-[11px] px-1.5 py-0.5 rounded font-medium bg-[rgba(255,183,77,0.1)] text-[#FFB74D]">
                           Changed
                         </span>
@@ -194,7 +150,7 @@ export default function KeybindingsSettingsView() {
         <KeyCaptureModal
           label={editingKb.command}
           currentKeys={getKeys(editingKb)}
-          defaultKeys={editingKb.keys}
+          defaultKeys={formatKeybinding(editingKb.keys)}
           onSave={(keys) => {
             setKeybindingOverride(editingKb.id, keys);
             setEditingId(null);
@@ -232,40 +188,13 @@ function KeyCaptureModal({
     captureRef.current?.focus();
   }, []);
 
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-
-      if (e.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (e.key === "Enter") {
-        onSave(capturedKeys);
-        return;
-      }
-
-      const parts: string[] = [];
-      if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
-      if (e.shiftKey) parts.push("Shift");
-      if (e.altKey) parts.push("Alt");
-
-      let key = e.key;
-      if (key === " ") key = "Space";
-      else if (key.length === 1) key = key.toUpperCase();
-      else if (key === "ArrowUp") key = "Up";
-      else if (key === "ArrowDown") key = "Down";
-      else if (key === "ArrowLeft") key = "Left";
-      else if (key === "ArrowRight") key = "Right";
-      else if (key === "Escape" || key === "Enter") return;
-      else key = key.charAt(0).toUpperCase() + key.slice(1);
-
-      parts.push(key);
-      setCapturedKeys(parts.join("+"));
-    },
-    [onClose, onSave, capturedKeys],
-  );
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") onClose();
+    else if (e.key === "Enter") onSave(capturedKeys);
+    else setCapturedKeys((current) => pressedKeybinding(e) ?? current);
+  };
 
   return (
     <Modal open onClose={onClose} title="Keybinding">

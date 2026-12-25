@@ -1,158 +1,106 @@
+//! Bundles the agent: Bun compiles it to a single binary, and `rustc` compiles
+//! the wrapper that starts this binary with the right environment.
+
+use std::error::Error;
+use std::path::Path;
 use std::process::Command;
-use std::path::PathBuf;
 
-fn main() {
-    let target = std::env::var("TARGET").unwrap();
-    let profile = std::env::var("PROFILE").unwrap_or_default();
-    
-    // We'll compile the sidecar to tauri/binaries/
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+fn main() -> Result<(), Box<dyn Error>> {
+    let target = std::env::var("TARGET")?;
+    let is_release = std::env::var("PROFILE")? == "release";
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")?;
+    let manifest_dir = Path::new(&manifest_dir);
+
+    let agent_dir = manifest_dir.join("../packages/aurora-agent");
+    let wrapper_source = manifest_dir.join("src/agent_wrapper.rs");
+    println!("cargo:rerun-if-changed={}", agent_dir.join("src").display());
+    println!("cargo:rerun-if-changed={}", wrapper_source.display());
+
     let binaries_dir = manifest_dir.join("binaries");
-    std::fs::create_dir_all(&binaries_dir).unwrap();
-    
-    let mut real_binary_name = format!("aurora-agent-real-{}", target);
-    let mut wrapper_binary_name = format!("aurora-agent-{}", target);
-    if target.contains("windows") {
-        real_binary_name.push_str(".exe");
-        wrapper_binary_name.push_str(".exe");
-    }
-    let bun_output_path = binaries_dir.join(real_binary_name);
-    let wrapper_output_path = binaries_dir.join(wrapper_binary_name);
-    
-    // Path to the agent root folder (one level up from tauri directory, then packages/aurora-agent)
-    let agent_dir = manifest_dir.parent().unwrap().join("packages").join("aurora-agent");
-    
-    println!("cargo:rerun-if-changed={}", agent_dir.join("src").to_string_lossy());
-    // The sidecar wrapper must be recompiled whenever its source changes — without
-    // this, edits to agent_wrapper.rs are ignored and the stale (bundled) wrapper
-    // is reused, so fixes to binary/NODE_PATH resolution never reach the build.
-    println!("cargo:rerun-if-changed={}", manifest_dir.join("src").join("agent_wrapper.rs").to_string_lossy());
-    
-    // Check if bun is installed and runs successfully
-    let bun_available = if cfg!(target_os = "windows") {
-        Command::new("cmd").args(["/c", "bun", "--version"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+    std::fs::create_dir_all(&binaries_dir)?;
+    let suffix = if target.contains("windows") {
+        ".exe"
     } else {
-        Command::new("bun").arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        ""
     };
-    
-    if bun_available {
-        eprintln!("Compiling aurora-agent sidecar via Bun for target {}...", target);
-        
-        let bun_target = match target.as_str() {
-            "x86_64-pc-windows-msvc" => Some("bun-windows-x64"),
-            "x86_64-apple-darwin" => Some("bun-darwin-x64"),
-            "aarch64-apple-darwin" => Some("bun-darwin-arm64"),
-            "x86_64-unknown-linux-gnu" => Some("bun-linux-x64"),
-            "aarch64-unknown-linux-gnu" => Some("bun-linux-arm64"),
-            _ => None,
-        };
+    let agent = binaries_dir.join(format!("aurora-agent-real-{target}{suffix}"));
+    let wrapper = binaries_dir.join(format!("aurora-agent-{target}{suffix}"));
 
-        let output_str = bun_output_path.to_string_lossy();
-        let mut args = vec![
-            "build",
-            "./src/index.ts",
-            "--compile",
-            "--minify",
-            "--external",
-            "@libsql/*",
-            "--external",
-            "@libsql/client",
-            "--outfile",
-            &output_str,
-        ];
-
-        if let Some(bt) = bun_target {
-            args.push("--target");
-            args.push(bt);
-        }
-
-        let mut cmd = if cfg!(target_os = "windows") {
-            let mut c = Command::new("cmd");
-            let mut full_args = vec!["/c", "bun"];
-            full_args.extend(args);
-            c.args(full_args);
-            c
-        } else {
-            let mut c = Command::new("bun");
-            c.args(args);
-            c
-        };
-        
-        cmd.current_dir(&agent_dir);
-        
-        let status = cmd.status().expect("Failed to execute bun build command");
-        if !status.success() {
-            panic!("Failed to compile aurora-agent sidecar using Bun");
-        }
-
-        // Now compile the Rust wrapper
-        let wrapper_src = manifest_dir.join("src").join("agent_wrapper.rs");
-        eprintln!("Compiling agent wrapper from {:?} to {:?}", wrapper_src, wrapper_output_path);
-        let rustc_status = Command::new("rustc")
-            .arg(&wrapper_src)
-            .arg("-o")
-            .arg(&wrapper_output_path)
-            .env("TARGET_TRIPLE", &target)
-            .status();
-        match rustc_status {
-            Ok(s) if s.success() => {
-                eprintln!("Successfully compiled agent_wrapper");
-            }
-            other => {
-                panic!("Failed to compile agent_wrapper: {:?}", other);
-            }
-        }
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(metadata) = std::fs::metadata(&wrapper_output_path) {
-                let mut perms = metadata.permissions();
-                perms.set_mode(0o755); // rwxr-xr-x
-                let _ = std::fs::set_permissions(&wrapper_output_path, perms);
-            }
-            if let Ok(metadata) = std::fs::metadata(&bun_output_path) {
-                let mut perms = metadata.permissions();
-                perms.set_mode(0o755); // rwxr-xr-x
-                let _ = std::fs::set_permissions(&bun_output_path, perms);
-            }
-
-            if let Ok(ldd_output) = Command::new("ldd").arg(&wrapper_output_path).output() {
-                eprintln!(
-                    "Diagnostic: ldd on wrapper stdout:\n{}",
-                    String::from_utf8_lossy(&ldd_output.stdout)
-                );
-                eprintln!(
-                    "Diagnostic: ldd on wrapper stderr:\n{}",
-                    String::from_utf8_lossy(&ldd_output.stderr)
-                );
-                eprintln!("Diagnostic: ldd on wrapper exit code: {:?}", ldd_output.status.code());
-            }
-        }
+    if is_bun_installed() {
+        compile_agent(&agent_dir, &agent, &target)?;
+        compile_wrapper(&wrapper_source, &wrapper, &target)?;
+    } else if is_release {
+        return Err("release builds need Bun to compile the agent (https://bun.sh)".into());
     } else {
-        if profile == "release" {
-            if !bun_output_path.exists() {
-                panic!(
-                    "Bun is required to compile the aurora-agent sidecar for release builds, but bun was not found in PATH. \
-                    Please install Bun (https://bun.sh) and try again."
-                );
-            }
-        } else {
-            println!("cargo:warning=Bun not found in PATH. Creating placeholder sidecar for debug build.");
-            if !bun_output_path.exists() {
-                std::fs::write(&bun_output_path, "placeholder").expect("Failed to write placeholder sidecar");
-            }
-            if !wrapper_output_path.exists() {
-                std::fs::write(&wrapper_output_path, "placeholder").expect("Failed to write placeholder wrapper");
+        println!("cargo:warning=Bun was not found, so this debug build has no bundled agent.");
+        // Tauri requires that the bundled files exist.
+        for path in [&agent, &wrapper] {
+            if !path.exists() {
+                std::fs::write(path, "placeholder")?;
             }
         }
     }
 
-    tauri_build::build()
+    tauri_build::try_build(tauri_build::Attributes::new())?;
+    Ok(())
+}
+
+fn bun() -> Command {
+    if cfg!(target_os = "windows") {
+        // npm installs Bun as a `.cmd` file, which only a shell can start.
+        let mut command = Command::new("cmd");
+        command.args(["/c", "bun"]);
+        command
+    } else {
+        Command::new("bun")
+    }
+}
+
+fn is_bun_installed() -> bool {
+    bun()
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn compile_agent(agent_dir: &Path, output: &Path, target: &str) -> Result<(), Box<dyn Error>> {
+    let mut command = bun();
+    command
+        .current_dir(agent_dir)
+        .args(["build", "./src/index.ts", "--compile", "--minify"])
+        // Native modules cannot be part of the binary.
+        .args(["--external", "@libsql/*", "--external", "@libsql/client"])
+        .arg("--outfile")
+        .arg(output);
+
+    let bun_target = match target {
+        "x86_64-pc-windows-msvc" => Some("bun-windows-x64"),
+        "x86_64-apple-darwin" => Some("bun-darwin-x64"),
+        "aarch64-apple-darwin" => Some("bun-darwin-arm64"),
+        "x86_64-unknown-linux-gnu" => Some("bun-linux-x64"),
+        "aarch64-unknown-linux-gnu" => Some("bun-linux-arm64"),
+        _ => None,
+    };
+    if let Some(bun_target) = bun_target {
+        command.args(["--target", bun_target]);
+    }
+    run(&mut command)
+}
+
+fn compile_wrapper(source: &Path, output: &Path, target: &str) -> Result<(), Box<dyn Error>> {
+    run(Command::new("rustc")
+        .args(["--edition", "2021", "--target", target])
+        .arg(source)
+        .arg("-o")
+        .arg(output)
+        .env("TARGET_TRIPLE", target))
+}
+
+fn run(command: &mut Command) -> Result<(), Box<dyn Error>> {
+    let status = command.status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{command:?} failed: {status}").into())
+    }
 }

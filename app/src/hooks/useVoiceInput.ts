@@ -1,186 +1,110 @@
-import { useState, useRef, useCallback, useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { useNotificationStore } from "../stores/useToastStore";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { errorMessage } from "../lib/errors";
+import { system } from "../lib/ipc";
+import { notifyError } from "../lib/notify";
 
-interface UseVoiceInputProps {
+interface UseVoiceInputOptions {
   onTranscript: (text: string) => void;
   getCurrentValue: () => string;
 }
 
-interface TranscribeResponse {
-  status: string;
-  text?: string | null;
-  message?: string | null;
-}
-
-/** Ordered by encoder support; the first supported type is used. */
-const PREFERRED_TYPES = [
-  "audio/webm;codecs=opus",
-  "audio/webm",
-  "audio/ogg;codecs=opus",
-  "audio/mp4",
-];
-
-function pickMimeType(): string | undefined {
-  if (typeof MediaRecorder === "undefined") return undefined;
-  return PREFERRED_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
-}
+/** The first one that the webview supports is used. */
+const PREFERRED_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+const CHUNK_SIZE = 0x8000;
 
 function toBase64(bytes: Uint8Array): string {
   let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  // In parts, because each byte becomes an argument.
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK_SIZE));
   }
   return btoa(binary);
 }
 
-function appendToCurrent(current: string, addition: string): string {
-  if (!current) return addition;
-  const needsSpace = !/\s$/.test(current);
-  return `${current}${needsSpace ? " " : ""}${addition}`;
+function append(current: string, addition: string): string {
+  return current && !/\s$/.test(current) ? `${current} ${addition}` : current + addition;
+}
+
+function describeFailure(error: unknown): string {
+  return error instanceof DOMException && error.name === "NotAllowedError"
+    ? "Microphone permission is required for voice input."
+    : `Voice input failed: ${errorMessage(error)}`;
+}
+
+function release(stream: MediaStream | null) {
+  stream?.getTracks().forEach((track) => track.stop());
+}
+
+async function transcribe(audio: Blob): Promise<string> {
+  if (audio.size === 0) throw new Error("No audio was captured.");
+  const bytes = new Uint8Array(await audio.arrayBuffer());
+  const { status, text, message } = await system.agentTranscribe(toBase64(bytes), audio.type);
+  if (status !== "ok" || !text) throw new Error(message || "The transcription failed.");
+  return text.trim();
 }
 
 /**
- * Voice input via local recording plus a speech-to-text provider.
- *
- * The Web Speech API is deliberately not used: inside the Tauri webview
- * `webkitSpeechRecognition` proxies to a cloud backend the webview cannot reach
- * and every attempt fails with a `network` error. Recording with MediaRecorder
- * and transcribing through the user's configured provider works offline of that.
- *
- * The tradeoff is that there are no interim partial transcripts — the text lands
- * once recording stops, rather than streaming in while the user speaks.
+ * Records in the webview and transcribes with the provider of the user. The Web
+ * Speech API is no option: its cloud service cannot be reached from the webview.
  */
-export function useVoiceInput({ onTranscript, getCurrentValue }: UseVoiceInputProps) {
+export function useVoiceInput({ onTranscript, getCurrentValue }: UseVoiceInputOptions) {
   const [isListening, setIsListening] = useState(false);
-  const addNotification = useNotificationStore((s) => s.addNotification);
-
   const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const baselineRef = useRef("");
+  const isMountedRef = useRef(true);
+  const isStartingRef = useRef(false);
+  const latest = useRef({ onTranscript, getCurrentValue });
+  useEffect(() => {
+    latest.current = { onTranscript, getCurrentValue };
+  });
 
-  const onTranscriptRef = useRef(onTranscript);
-  onTranscriptRef.current = onTranscript;
-  const getCurrentValueRef = useRef(getCurrentValue);
-  getCurrentValueRef.current = getCurrentValue;
-
-  const isSupported =
-    typeof navigator !== "undefined" &&
-    !!navigator.mediaDevices?.getUserMedia &&
-    typeof MediaRecorder !== "undefined";
-
-  const teardown = useCallback(() => {
-    recorderRef.current = null;
-    chunksRef.current = [];
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      release(recorderRef.current?.stream ?? null);
+      recorderRef.current = null;
+    };
   }, []);
 
-  // Never leave the microphone hot if the view unmounts mid-recording.
-  useEffect(() => teardown, [teardown]);
-
-  const stopListening = useCallback(async () => {
-    const recorder = recorderRef.current;
-    if (!recorder || recorder.state === "inactive") {
-      teardown();
-      setIsListening(false);
-      return;
-    }
-
-    const mimeType = recorder.mimeType || pickMimeType() || "audio/webm";
-    const finished = new Promise<Blob>((resolve) => {
-      recorder.addEventListener("stop", () => resolve(new Blob(chunksRef.current, { type: mimeType })), { once: true });
-    });
-
-    recorder.stop();
-    const audio = await finished;
-    teardown();
-    setIsListening(false);
-
-    if (audio.size === 0) {
-      addNotification("No audio was captured.", "error");
-      return;
-    }
-
-    try {
-      const bytes = new Uint8Array(await audio.arrayBuffer());
-      const response = await invoke<TranscribeResponse>("agent_transcribe", {
-        request: {
-          audioBase64: toBase64(bytes),
-          mimeType,
-        },
-      });
-
-      if (response?.status !== "ok" || !response.text) {
-        addNotification(response?.message || "Transcription failed.", "error");
-        return;
-      }
-
-      onTranscriptRef.current(appendToCurrent(baselineRef.current, response.text.trim()));
-      baselineRef.current = "";
-    } catch (error: any) {
-      console.error("Transcription failed:", error);
-      addNotification(`Transcription failed: ${error?.message ?? "unknown error"}`, "error");
-    }
-  }, [addNotification, teardown]);
-
-  const startListening = useCallback(async () => {
+  const start = useCallback(async () => {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    streamRef.current = stream;
+    // The view can be gone by the time that the user allows the microphone.
+    if (!isMountedRef.current) {
+      release(stream);
+      return;
+    }
 
-    const mimeType = pickMimeType();
-    const recorder = mimeType
-      ? new MediaRecorder(stream, { mimeType })
-      : new MediaRecorder(stream);
-    recorderRef.current = recorder;
-    chunksRef.current = [];
-
-    recorder.addEventListener("dataavailable", (event) => {
-      if (event.data.size > 0) chunksRef.current.push(event.data);
-    });
-    recorder.addEventListener("error", () => {
-      teardown();
+    const mimeType = PREFERRED_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
+    const recorder = new MediaRecorder(stream, { mimeType });
+    const chunks: Blob[] = [];
+    recorder.addEventListener("dataavailable", (event) => chunks.push(event.data));
+    recorder.addEventListener("stop", () => {
+      release(stream);
+      if (!isMountedRef.current) return;
+      recorderRef.current = null;
       setIsListening(false);
-      addNotification("Microphone recording failed.", "error");
+      transcribe(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }))
+        .then((text) => latest.current.onTranscript(append(latest.current.getCurrentValue(), text)))
+        .catch((error) => notifyError(describeFailure(error)));
     });
-
     recorder.start();
-    baselineRef.current = getCurrentValueRef.current();
+    recorderRef.current = recorder;
     setIsListening(true);
-  }, [addNotification, teardown]);
+  }, []);
 
-  const toggleListening = useCallback(async () => {
-    if (!isSupported) {
-      addNotification("Voice input is not supported in this environment.", "error");
+  const toggleListening = useCallback(() => {
+    if (recorderRef.current) {
+      recorderRef.current.stop();
       return;
     }
+    if (isStartingRef.current) return;
+    isStartingRef.current = true;
+    start()
+      .catch((error) => notifyError(describeFailure(error)))
+      .finally(() => {
+        isStartingRef.current = false;
+      });
+  }, [start]);
 
-    if (isListening) {
-      await stopListening();
-      return;
-    }
-
-    try {
-      await startListening();
-    } catch (error: any) {
-      console.error("Microphone access failed:", error);
-      const denied = error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError";
-      addNotification(
-        denied
-          ? "Microphone permission is required for voice input."
-          : `Microphone access is unavailable: ${error?.message ?? "unknown error"}`,
-        "error",
-      );
-      teardown();
-      setIsListening(false);
-    }
-  }, [isSupported, isListening, startListening, stopListening, addNotification, teardown]);
-
-  return {
-    isListening,
-    isSupported,
-    toggleListening,
-  };
+  return { isListening, toggleListening };
 }

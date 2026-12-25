@@ -1,86 +1,64 @@
-import {
-  Lightbulb,
-  Terminal,
-  Users,
-  CircleCheck,
-  CircleAlert,
-  LoaderCircle,
-} from "lucide-react";
+import { ChevronDown, CircleAlert, CircleCheck, Lightbulb, LoaderCircle, type LucideIcon, Terminal } from "lucide-react";
+import { useState } from "react";
 import type { ChainNode } from "../../stores/useAgentStore";
-import {
-  ChainOfThought,
-  ChainOfThoughtStep,
-  ChainOfThoughtTrigger,
-  ChainOfThoughtContent,
-  ChainOfThoughtItem,
-  ChainOfThoughtCommand,
-} from "../prompt-kit/chain-of-thought";
 
-const NODE_ICONS: Record<ChainNode["type"], React.ComponentType<{ className?: string }>> = {
+const ICONS: Record<ChainNode["type"], LucideIcon> = {
   planning: Lightbulb,
   command: Terminal,
-  subagent: Users,
   complete: CircleCheck,
   error: CircleAlert,
 };
 
-export interface AgentChainOfThoughtProps {
-  nodes: ChainNode[];
-  activeNodeId?: string | null;
-  className?: string;
+/** What the agent did, step by step. */
+export function AgentChainOfThought({ nodes }: { nodes: ChainNode[] }) {
+  return nodes.map((node, index) => <Step key={node.id} node={node} isLast={index === nodes.length - 1} />);
 }
 
-export function AgentChainOfThought({
-  nodes,
-  activeNodeId,
-  className,
-}: AgentChainOfThoughtProps) {
-  if (nodes.length === 0) return null;
+function Step({ node, isLast }: { node: ChainNode; isLast: boolean }) {
+  const { type, status, label, content } = node;
+  const isActive = status === "active";
+  const [isOpen, setIsOpen] = useState(isActive);
+  const Icon = isActive ? LoaderCircle : ICONS[type];
+  const command = node.command !== label && node.command;
+  const note = (type !== "complete" || !content) && node.subLabel;
+  const hasDetails = Boolean(content || note || command);
 
   return (
-    <ChainOfThought className={className}>
-      {nodes.map((node) => {
-        const isActive = node.status === "active";
-        const Icon = NODE_ICONS[node.type];
+    <div className="text-on-surface-variant/60 text-xs">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        disabled={!hasDetails}
+        className="group flex items-center gap-2 max-w-full text-left text-[11px] font-medium text-on-surface-variant/50 transition-colors enabled:cursor-pointer enabled:hover:text-on-surface-variant/70"
+      >
+        <span className="relative size-4 shrink-0">
+          <Icon
+            className={`size-4 transition-opacity ${isActive ? "animate-spin" : ""} ${hasDetails ? "group-hover:opacity-0" : ""}`}
+          />
+          {hasDetails && (
+            <ChevronDown
+              className={`absolute inset-0 size-4 opacity-0 transition group-hover:opacity-100 ${isOpen ? "rotate-180" : ""}`}
+            />
+          )}
+        </span>
+        <span className="min-w-0 break-words">{label}</span>
+      </button>
 
-        return (
-          <ChainOfThoughtStep key={node.id} defaultOpen={isActive}>
-            <ChainOfThoughtTrigger
-              leftIcon={
-                isActive ? (
-                  <LoaderCircle className="size-4 animate-spin" />
-                ) : (
-                  <Icon className="size-4" />
-                )
-              }
-            >
-              {node.label}
-              {node.subagent && (
-                <span className="text-on-surface-variant/40 ml-1">
-                  ({node.subagent})
-                </span>
-              )}
-            </ChainOfThoughtTrigger>
-            {node.content || node.subLabel || (node.command && node.command !== node.label) ? (
-              <ChainOfThoughtContent>
-                <ChainOfThoughtItem>
-                  {node.content && (
-                    <div className="whitespace-pre-wrap break-words text-on-surface-variant/70 leading-relaxed select-text max-h-64 overflow-y-auto pr-1">
-                      {node.content}
-                    </div>
-                  )}
-                  {node.subLabel && (node.type !== "complete" || !node.content) && (
-                    <div className="mt-1 text-on-surface-variant/50">{node.subLabel}</div>
-                  )}
-                  {node.command && node.command !== node.label && (
-                    <ChainOfThoughtCommand>{node.command}</ChainOfThoughtCommand>
-                  )}
-                </ChainOfThoughtItem>
-              </ChainOfThoughtContent>
-            ) : null}
-          </ChainOfThoughtStep>
-        );
-      })}
-    </ChainOfThought>
+      {isOpen && hasDetails && (
+        <div className={`ml-1.75 pl-4 border-l ${isLast ? "border-transparent" : "border-primary/20"}`}>
+          {content && (
+            <div className="whitespace-pre-wrap break-words text-on-surface-variant/70 leading-relaxed select-text max-h-64 overflow-y-auto pr-1">
+              {content}
+            </div>
+          )}
+          {note && <div className="mt-1 text-on-surface-variant/50">{note}</div>}
+          {command && (
+            <pre className="mt-2 p-2 rounded-sm border border-white/[0.06] bg-[#0D1117] text-[11px] font-mono overflow-x-auto text-on-surface/80 leading-normal select-text">
+              {command}
+            </pre>
+          )}
+        </div>
+      )}
+      {!isLast && <div className="h-4" />}
+    </div>
   );
 }

@@ -1,9 +1,9 @@
 import { create } from "zustand";
 import type { AgentTitleSource } from "@aurora/types";
-import { formatTauriError } from "../lib/utils";
-import { notifyError, notifyInfo } from "../lib/notify";
-import { generatePlaceholderTitle } from "../lib/sessionTitle";
+import type { AgentToolArgs } from "../lib/ipc";
+import { generatePlaceholderTitle } from "../lib/agent/sessionTitle";
 
+export type AgentType = "terminal" | "developer";
 
 /**
  * A single file the agent wrote during one turn, captured with the content that
@@ -36,93 +36,58 @@ export interface ChatMessage {
   chainNodes?: ChainNode[];
   /** Only on assistant messages: the writes this turn performed. */
   fileChanges?: TurnFileChange[];
-  agentLogs?: AgentLog[];
-  subagent?: string | null;
-  agentType?: "terminal" | "developer";
+  agentType?: AgentType;
 }
 
-export interface AgentCommand {
+interface AgentCommand {
   command: string;
   explanation: string;
-  status: "pending" | "running" | "success" | "error" | "cancelled" | "requires_action";
-  subagent?: "coder" | "researcher" | "validator" | "none";
+  status: "running" | "success" | "error" | "cancelled" | "requires_action";
   durationMs?: number;
-  startedAt?: number;
-}
-
-export interface AgentLog {
-  timestamp: number;
-  type: "plan" | "execute" | "subagent" | "tool" | "complete" | "error" | "info";
-  content: string;
-  subagent?: string;
 }
 
 export interface ChainNode {
   id: string;
-  type: "planning" | "subagent" | "command" | "complete" | "error";
+  type: "planning" | "command" | "complete" | "error";
   label: string;
   subLabel?: string;
   status: "pending" | "active" | "done" | "failed";
   command?: string;
-  subagent?: string;
   durationMs?: number;
   content?: string;
 }
 
+/** A file that the agent wants to write or has written in this session. */
+export interface AgentFileChange {
+  path: string;
+  type: "write" | "patch";
+  status: "pending" | "approved" | "rejected";
+}
+
+/** A tool that waits for the user. */
+export interface PendingToolCall {
+  runId: string;
+  toolCallId?: string | null;
+  name: string;
+  args: AgentToolArgs;
+}
+
 export interface SessionAgentState {
+  /** The run that is in progress, or the last one. */
   taskId: string | null;
   originalGoal: string;
   status: "idle" | "planning" | "executing" | "paused" | "completed" | "error";
   queue: AgentCommand[];
-  currentCommandIndex: number;
   stepCount: number;
-  maxSteps: number;
-  logs: string[];
-  agentLogs: AgentLog[];
   chainNodes: ChainNode[];
-  thinking: string;
-  planningThinking: string;
   conclusionThinking: string;
-  lastMessage: string | null;
-  activeSubagent: string | null;
   chatHistory: ChatMessage[];
-  agentType: "terminal" | "developer";
+  agentType: AgentType;
   agentMode: "plan" | "build";
-  activeDrawerTab: "files" | "terminals" | "artifacts" | "browsers" | "questions" | null;
-  filesChanged: Array<{
-    path: string;
-    oldContent?: string;
-    newContent: string;
-    status: "pending" | "approved" | "rejected";
-    type?: "write" | "patch";
-    search?: string;
-    replace?: string;
-  }>;
-  activeTerminals: Array<{
-    id: string;
-    command: string;
-    explanation: string;
-    status: "pending" | "running" | "success" | "error" | "cancelled" | "requires_action";
-  }>;
-  artifactsCreated: Array<{
-    id: string;
-    title: string;
-    type: "document" | "image";
-    path: string;
-  }>;
-  browserSessions: Array<{
-    id: string;
-    url: string;
-    status: "active" | "closed";
-  }>;
-  /** Writes staged for the turn currently in flight; drained into its message. */
+  filesChanged: AgentFileChange[];
+  /** What the current run wrote; it moves into the message at the end of the run. */
   pendingFileChanges: TurnFileChange[];
-  pendingToolCall: {
-    runId: string;
-    toolCallId: string;
-    name: string;
-    args: any;
-  } | null;
+  pendingToolCall: PendingToolCall | null;
   model?: string;
   isAgentViewSession?: boolean;
   title?: string;
@@ -137,111 +102,70 @@ export interface SessionAgentState {
   updatedAt?: number;
   /** True once the agent has been asked to name this session. */
   titleAttempted?: boolean;
-  pinned?: boolean;
-  archived?: boolean;
 }
 
-export const CONST_DEFAULT_SESSION_STATE: SessionAgentState = {
+export const DEFAULT_SESSION_STATE: SessionAgentState = {
   taskId: null,
   originalGoal: "",
   status: "idle",
   queue: [],
-  currentCommandIndex: -1,
   stepCount: 0,
-  maxSteps: 15,
-  logs: [],
-  agentLogs: [],
   chainNodes: [],
-  thinking: "",
-  planningThinking: "",
   conclusionThinking: "",
-  lastMessage: null,
-  activeSubagent: null,
   chatHistory: [],
   agentType: "terminal",
   agentMode: "build",
-  activeDrawerTab: null,
   filesChanged: [],
-  activeTerminals: [],
-  artifactsCreated: [],
-  browserSessions: [],
   pendingFileChanges: [],
   pendingToolCall: null,
-  startedAt: undefined,
 };
 
-export const defaultSessionState = (): SessionAgentState => ({
-  ...CONST_DEFAULT_SESSION_STATE,
-  queue: [],
-  logs: [],
-  agentLogs: [],
-  chainNodes: [],
-  filesChanged: [],
-  activeTerminals: [],
-  artifactsCreated: [],
-  browserSessions: [],
-  pendingFileChanges: [],
-});
+/** The agent works on an answer, or waits for the user to approve a step. */
+export function isRunActive(status: SessionAgentState["status"]): boolean {
+  return status === "planning" || status === "executing" || status === "paused";
+}
 
 interface AgentStore {
   sessions: Record<string, SessionAgentState>;
 
-  startTask: (sessionId: string, taskId: string, goal: string) => void;
-  pauseTask: (sessionId: string) => void;
-  resumeTask: (sessionId: string) => void;
+  startTask: (sessionId: string, task: { id: string; goal: string; agentType: AgentType; model?: string }) => void;
+  setStatus: (sessionId: string, status: SessionAgentState["status"]) => void;
   completeTask: (sessionId: string, message: string) => void;
-  failTask: (sessionId: string, error: unknown, type?: "error" | "info") => void;
+  failTask: (sessionId: string, message: string) => void;
   clearTask: (sessionId: string) => void;
+  incrementStep: (sessionId: string) => void;
 
-  setQueue: (sessionId: string, commands: { command: string; explanation: string }[]) => void;
-  addCommandToQueue: (sessionId: string, command: string, explanation: string, status?: AgentCommand["status"], subagent?: AgentCommand["subagent"]) => void;
-  updateCommandStatus: (sessionId: string, index: number, status: AgentCommand["status"], durationMs?: number) => void;
-  setCurrentCommandIndex: (sessionId: string, index: number) => void;
+  /** Returns the index of the command in the queue. */
+  addCommand: (sessionId: string, command: AgentCommand) => number;
+  updateCommand: (sessionId: string, index: number, updates: Partial<AgentCommand>) => void;
 
-  addLog: (sessionId: string, log: string) => void;
-  addAgentLog: (sessionId: string, type: AgentLog["type"], content: string, subagent?: string) => void;
-  setAgentLogs: (sessionId: string, logs: AgentLog[]) => void;
-  setThinking: (sessionId: string, thinking: string) => void;
-  setPlanningThinking: (sessionId: string, thinking: string) => void;
+  streamPlanning: (sessionId: string, text: string) => void;
   streamConclusion: (sessionId: string, text: string) => void;
 
   addChainNode: (sessionId: string, node: Omit<ChainNode, "id">) => string;
   updateChainNode: (sessionId: string, id: string, updates: Partial<ChainNode>) => void;
 
-  addChatMessage: (sessionId: string, msg: Omit<ChatMessage, "id" | "timestamp">) => void;
-  /** Stages a write against the in-flight turn so it can be undone later. */
-  stageFileChange: (sessionId: string, change: TurnFileChange) => void;
-  clearPendingFileChanges: (sessionId: string) => void;
-  /** Records what a write actually produced, so undo can detect later edits. */
-  captureWrittenContent: (sessionId: string, path: string, content: string | null) => void;
+  addChatMessage: (sessionId: string, message: Omit<ChatMessage, "id" | "timestamp">) => void;
+  /** Remembers a write of the current run, so that it can be undone later. */
+  recordTurnFileChange: (sessionId: string, change: TurnFileChange) => void;
   /**
    * Removes a user message and the assistant reply that followed it, restoring
    * the chain-of-thought view to the newest surviving turn.
    */
   removeTurn: (sessionId: string, userMessageId: string) => void;
 
-  setActiveSubagent: (sessionId: string, subagent: string | null) => void;
-  incrementStep: (sessionId: string) => void;
-
-  setAgentType: (sessionId: string, type: "terminal" | "developer") => void;
-  setAgentMode: (sessionId: string, mode: "plan" | "build") => void;
-  setActiveDrawerTab: (sessionId: string, tab: "files" | "terminals" | "artifacts" | "browsers" | "questions" | null) => void;
-  addFileChange: (sessionId: string, change: Omit<SessionAgentState["filesChanged"][0], "status">) => void;
-  updateFileChangeStatus: (sessionId: string, path: string, status: "pending" | "approved" | "rejected") => void;
-  setPendingToolCall: (sessionId: string, toolCall: SessionAgentState["pendingToolCall"]) => void;
-  clearFileChanges: (sessionId: string) => void;
+  setFileChange: (sessionId: string, change: AgentFileChange) => void;
+  setPendingToolCall: (sessionId: string, toolCall: PendingToolCall | null) => void;
   setAgentModel: (sessionId: string, model: string | undefined) => void;
-  // Finalizes an interrupted run so no in-flight tool-call spinners/loaders
-  // persist on the frontend after the user hits stop. Converts any chain node
-  // still in `active`/`pending` and any queue command still in
-  // `running`/`requires_action`/`pending` to a terminal state.
+  /** Ends everything that a stopped run still shows as in progress. */
   finalizeInterruptedRun: (sessionId: string) => void;
+
   activeAgentSessionId: string | null;
   setActiveAgentSessionId: (id: string | null) => void;
-  createAgentSession: (title?: string) => string;
+  createAgentSession: () => string;
   renameAgentSession: (sessionId: string, title: string) => void;
   /** Applies a model-written title unless the user already renamed the session. */
-  applyGeneratedTitle: (sessionId: string, title: string) => boolean;
+  applyGeneratedTitle: (sessionId: string, title: string) => void;
   setTitlePending: (sessionId: string, pending: boolean) => void;
   /** Records that a naming attempt was made so it is not retried on every launch. */
   markTitleAttempted: (sessionId: string) => void;
@@ -250,103 +174,18 @@ interface AgentStore {
   hydrateSessions: (sessions: Record<string, SessionAgentState>) => void;
 }
 
-// ── sanitizeMessage ───────────────────────────────────────────────────────
-// The agent is expected to emit a validated envelope:
-//   {"status":"...","planning":"...","conclusion":"...","message":"..."}
-// This guarantees only the human-readable `message` (rich Markdown) is stored/
-// rendered, even when the model emits a malformed, truncated, fenced, or
-// double-wrapped envelope. The raw envelope must NEVER reach the Markdown view.
-export function sanitizeMessage(raw: unknown): string {
-  const str = typeof raw === "string" ? raw : String(raw);
-  const trimmed = str.trim();
-  if (!trimmed.startsWith("{")) return str;
-
-  // 1) Strict JSON parse — a well-formed envelope renders ONLY its `message`.
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      if (typeof parsed.message === "string" && parsed.message.trim()) {
-        return sanitizeMessage(parsed.message); // recurse — handles double-wrapping
-      }
-      if (typeof parsed.content === "string" && parsed.content.trim()) {
-        return sanitizeMessage(parsed.content);
-      }
-      // It is a structured envelope but carries no renderable text — e.g. an
-      // intermediate `executing`/tool step leaked into the response, or the
-      // final answer is malformed. Never paint raw JSON: surface a clear error.
-      if (typeof parsed.status === "string") {
-        return "⚠️ The agent returned an incomplete or malformed response (missing message content).";
-      }
-    }
-  } catch {
-    // not valid JSON — fall through to lenient extraction
-  }
-
-  // 2) Lenient: pull the `message` (or `content`) field out of malformed JSON
-  const msg = extractJsonField(trimmed, "message") ?? extractJsonField(trimmed, "content");
-  if (msg && msg.trim()) return msg;
-
-  // 3) It looked like JSON but is not a parseable, message-bearing envelope.
-  //    Never render the raw JSON to the user — show a safe, readable error.
-  return "⚠️ The agent returned a malformed response that could not be parsed.";
-}
-
-/**
- * Extract a string field value from JSON even when the JSON is malformed or
- * truncated (e.g. an envelope cut off mid-stream). Walks the source from the
- * field name, skips to the opening quote, then captures the value handling
- * escapes and unescaped inner quotes, stopping at the quote that terminates
- * the field (the one followed by `,` or `}`).
- */
-function extractJsonField(src: string, field: string): string | null {
-  const idx = src.indexOf(`"${field}"`);
-  if (idx === -1) return null;
-  const colon = src.indexOf(":", idx);
-  if (colon === -1) return null;
-  let q = colon + 1;
-  while (q < src.length && (src[q] === " " || src[q] === "\t" || src[q] === "\n" || src[q] === "\r")) q++;
-  if (src[q] !== '"') return null;
-  q++; // past the opening quote
-  let out = "";
-  let i = q;
-  while (i < src.length) {
-    const c = src[i];
-    if (c === "\\") {
-      out += c + (src[i + 1] ?? "");
-      i += 2;
-      continue;
-    }
-    if (c === '"') {
-      // closing quote — accept it only if it terminates the field
-      let j = i + 1;
-      while (j < src.length && (src[j] === " " || src[j] === "\t" || src[j] === "\n" || src[j] === "\r")) j++;
-      if (src[j] === "," || src[j] === "}" || j >= src.length) break;
-      out += c; // unescaped inner quote — keep it
-      i++;
-      continue;
-    }
-    out += c;
-    i++;
-  }
-  return out;
-}
-
 function genId() {
   return Math.random().toString(36).substring(2, 10);
 }
 
 /**
- * Fields that represent something the user or the agent actually did. Anything
- * outside this set is run-progress or UI state — thinking buffers, chain nodes,
- * drawer tabs, the transient title-pending flag — which changes constantly and
- * must not advance "last meaningful activity", or every launch would drag the
- * whole history into Today.
+ * Changes to these count as activity in a session. The rest is the progress of a
+ * run, which would move old sessions to the top of the list.
  */
 const MEANINGFUL_KEYS = new Set([
   "title",
   "titleSource",
-  "summary",
-  "goal",
+  "originalGoal",
   "model",
   "agentType",
   "agentMode",
@@ -354,42 +193,48 @@ const MEANINGFUL_KEYS = new Set([
   "pendingFileChanges",
 ]);
 
-const updateSession = (
-  set: any,
+type SetAgentStore = (update: (state: AgentStore) => Partial<AgentStore>) => void;
+
+function updateSession(
+  set: SetAgentStore,
   sessionId: string,
-  updates: Partial<SessionAgentState> | ((prev: SessionAgentState) => Partial<SessionAgentState>)
-) => {
-  set((state: any) => {
-    const prev = state.sessions[sessionId] || defaultSessionState();
-    const nextFields = typeof updates === "function" ? updates(prev) : updates;
-    const meaningful = Object.keys(nextFields).some((key) => MEANINGFUL_KEYS.has(key));
+  updates: Partial<SessionAgentState> | ((previous: SessionAgentState) => Partial<SessionAgentState>),
+) {
+  set((state) => {
+    const previous = state.sessions[sessionId] ?? DEFAULT_SESSION_STATE;
+    const next = typeof updates === "function" ? updates(previous) : updates;
+    const meaningful = Object.keys(next).some((key) => MEANINGFUL_KEYS.has(key));
     return {
       sessions: {
         ...state.sessions,
         [sessionId]: {
-          ...prev,
-          ...nextFields,
-          updatedAt: nextFields.updatedAt ?? (meaningful ? Date.now() : prev.updatedAt),
+          ...previous,
+          ...next,
+          updatedAt: next.updatedAt ?? (meaningful ? Date.now() : previous.updatedAt),
         },
       },
     };
   });
-};
+}
+
+function shorten(text: string): string {
+  return text.length > 50 ? `${text.slice(0, 50)}\u2026` : text;
+}
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
   sessions: {},
   activeAgentSessionId: null,
   setActiveAgentSessionId: (id) => set({ activeAgentSessionId: id }),
 
-  createAgentSession: (title) => {
+  createAgentSession: () => {
     const id = "agent-session-" + genId();
     const now = Date.now();
     const newSession: SessionAgentState = {
-      ...defaultSessionState(),
+      ...DEFAULT_SESSION_STATE,
       isAgentViewSession: true,
       // Placeholder until the agent names the session.
-      title: title || generatePlaceholderTitle(),
-      titleSource: title ? "manual" : "placeholder",
+      title: generatePlaceholderTitle(),
+      titleSource: "placeholder",
       // Stamped up front so a session that never receives a message still has a
       // time to sort and group by in the sidebar.
       startedAt: now,
@@ -412,11 +257,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
   applyGeneratedTitle: (sessionId, title) => {
     const current = get().sessions[sessionId];
-    if (!current) return false;
-    if (current.titleSource === "manual") return false;
-    if (current.titleSource === "model") return false;
+    if (current?.titleSource !== "placeholder") return;
     updateSession(set, sessionId, { title, titleSource: "model", titlePending: false });
-    return true;
   },
 
   setTitlePending: (sessionId, pending) => {
@@ -433,17 +275,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
   hydrateSessions: (restored) =>
     set((state) => {
-      const next = { ...state.sessions };
-      let changed = false;
-      for (const [id, session] of Object.entries(restored)) {
-        // Never overwrite a live session: it holds in-flight run state that is
-        // not on disk yet.
-        if (next[id]) continue;
-        next[id] = session;
-        changed = true;
-      }
-      if (!changed) return state;
-      const active = state.activeAgentSessionId ?? Object.keys(next)[0] ?? null;
+      // A live session can have progress that is not on disk yet.
+      const next = { ...restored, ...state.sessions };
+      const active =
+        state.activeAgentSessionId ?? Object.keys(next).find((id) => next[id]?.isAgentViewSession) ?? null;
       return { sessions: next, activeAgentSessionId: active };
     }),
 
@@ -453,195 +288,101 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       delete sessions[sessionId];
       let nextActiveId = state.activeAgentSessionId;
       if (state.activeAgentSessionId === sessionId) {
-        const remaining = Object.entries(sessions).filter(([_, s]) => s.isAgentViewSession);
-        nextActiveId = remaining.length > 0 ? remaining[remaining.length - 1][0] : null;
+        const remaining = Object.keys(sessions).filter((id) => sessions[id]?.isAgentViewSession);
+        nextActiveId = remaining.at(-1) ?? null;
       }
       return { sessions, activeAgentSessionId: nextActiveId };
     });
   },
 
-  startTask: (sessionId, taskId, goal) =>
-    updateSession(set, sessionId, (prev) => ({
-      taskId,
+  startTask: (sessionId, { id, goal, agentType, model }) =>
+    updateSession(set, sessionId, (previous) => ({
+      taskId: id,
       originalGoal: goal,
-      status: "planning",
+      agentType,
+      model: model ?? previous.model,
+      status: "executing",
       queue: [],
-      currentCommandIndex: -1,
       stepCount: 0,
-      logs: [],
-      planningThinking: "",
       conclusionThinking: "",
       startedAt: Date.now(),
-      agentLogs: [{ timestamp: Date.now(), type: "plan", content: `Starting task: ${goal}` }],
       pendingFileChanges: [],
-      chainNodes: [
-        {
-          id: genId(),
-          type: "planning",
-          label: "Planning",
-          subLabel: "",
-          status: "active",
-          content: "",
-        },
-      ],
-      lastMessage: null,
-      activeSubagent: null,
-      // `clearTask` strips the title, so re-seed a placeholder here.
-      ...(prev.title ? {} : { title: generatePlaceholderTitle(), titleSource: "placeholder" as const }),
+      pendingToolCall: null,
+      chainNodes: [{ id: genId(), type: "planning", label: "Planning", status: "active" }],
+      ...(previous.title ? {} : { title: generatePlaceholderTitle(), titleSource: "placeholder" }),
     })),
 
-  pauseTask: (sessionId) => updateSession(set, sessionId, { status: "paused" }),
-
-  resumeTask: (sessionId) => updateSession(set, sessionId, { status: "executing" }),
+  setStatus: (sessionId, status) => updateSession(set, sessionId, { status }),
 
   completeTask: (sessionId, message) =>
-    updateSession(set, sessionId, (prev) => {
-      // Guard: if the LLM leaked a raw JSON object as the message string,
-      // extract just the human-readable `message` field from it.
-      const cleanMsg = sanitizeMessage(message);
-      const conclusionText = prev.conclusionThinking || cleanMsg;
-      const baseNodes = prev.chainNodes.map((n) =>
-        n.status === "active" ? { ...n, status: "done" as const } : n
+    updateSession(set, sessionId, (previous) => {
+      const conclusion: Omit<ChainNode, "id"> = {
+        type: "complete",
+        label: "Conclusion",
+        subLabel: shorten(message),
+        content: previous.conclusionThinking || message,
+        status: "done",
+      };
+      const nodes = previous.chainNodes.map((node): ChainNode =>
+        node.type === "complete"
+          ? { ...node, ...conclusion }
+          : node.status === "active"
+            ? { ...node, status: "done" }
+            : node,
       );
-      // Reuse the live "Conclusion" node created by streamConclusion during the
-      // final step, or append one when the completion arrives without streaming.
-      const existing = baseNodes.find((n) => n.type === "complete");
-      const chainNodes = existing
-        ? baseNodes.map((n) =>
-            n.id === existing.id
-              ? {
-                  ...n,
-                  status: "done" as const,
-                  content: conclusionText,
-                  subLabel: cleanMsg.length > 50 ? cleanMsg.slice(0, 50) + "\u2026" : cleanMsg,
-                }
-              : n
-          )
-        : [
-            ...baseNodes,
-            {
-              id: genId(),
-              type: "complete" as const,
-              label: "Conclusion",
-              subLabel: cleanMsg.length > 50 ? cleanMsg.slice(0, 50) + "\u2026" : cleanMsg,
-              content: conclusionText,
-              status: "done" as const,
-            },
-          ];
       return {
         status: "completed",
-        lastMessage: cleanMsg,
-        activeSubagent: null,
-        chainNodes,
-        agentLogs: [
-          ...prev.agentLogs,
-          { timestamp: Date.now(), type: "complete" as const, content: cleanMsg },
-        ],
+        chainNodes: nodes.some((node) => node.type === "complete") ? nodes : [...nodes, { ...conclusion, id: genId() }],
       };
     }),
 
-  failTask: (sessionId, error, type = "error") =>
-    updateSession(set, sessionId, (prev) => {
-      const raw = formatTauriError(error);
-      const msg = sanitizeMessage(raw);
-      if (type === "info") notifyInfo(msg);
-      else notifyError(msg);
-      return {
-        status: "error",
-        lastMessage: msg,
-        activeSubagent: null,
-        startedAt: undefined,
-        chainNodes: [
-          ...prev.chainNodes.map((n) =>
-            n.status === "active" ? { ...n, status: "failed" as const } : n
-          ),
-          {
-            id: genId(),
-            type: "error" as const,
-            label: "Error",
-            subLabel: msg.length > 50 ? msg.slice(0, 50) + "\u2026" : msg,
-            status: "failed" as const,
-          },
-        ],
-        agentLogs: [
-          ...prev.agentLogs,
-          { timestamp: Date.now(), type: "error" as const, content: msg },
-        ],
-      };
-    }),
-
-  clearTask: (sessionId) => updateSession(set, sessionId, defaultSessionState()),
-
-  setQueue: (sessionId, commands) =>
-    updateSession(set, sessionId, {
-      queue: commands.map((c) => ({
-        command: c.command,
-        explanation: c.explanation,
-        status: "pending",
-      })),
-      currentCommandIndex: 0,
-    }),
-
-  addCommandToQueue: (sessionId, command, explanation, status = "pending", subagent) =>
-    updateSession(set, sessionId, (prev) => ({
-      queue: [...prev.queue, { command, explanation, status, subagent, startedAt: Date.now() }],
-      currentCommandIndex: prev.currentCommandIndex === -1 ? 0 : prev.currentCommandIndex,
-    })),
-
-  updateCommandStatus: (sessionId, index, status, durationMs) =>
-    updateSession(set, sessionId, (prev) => {
-      const updated = prev.queue.map((cmd, i) =>
-        i === index ? { ...cmd, status, durationMs: durationMs ?? cmd.durationMs } : cmd
-      );
-      return { queue: updated };
-    }),
-
-  setCurrentCommandIndex: (sessionId, index) =>
-    updateSession(set, sessionId, { currentCommandIndex: index }),
-
-  addLog: (sessionId, log) =>
-    updateSession(set, sessionId, (prev) => ({ logs: [...prev.logs, log] })),
-
-  addAgentLog: (sessionId, type, content, subagent) =>
-    updateSession(set, sessionId, (prev) => ({
-      agentLogs: [
-        ...prev.agentLogs,
-        { timestamp: Date.now(), type, content, subagent },
+  failTask: (sessionId, message) =>
+    updateSession(set, sessionId, (previous) => ({
+      status: "error",
+      startedAt: undefined,
+      chainNodes: [
+        ...previous.chainNodes.map((node): ChainNode =>
+          node.status === "active" ? { ...node, status: "failed" } : node,
+        ),
+        { id: genId(), type: "error", label: "Error", subLabel: shorten(message), status: "failed" },
       ],
     })),
 
-  setAgentLogs: (sessionId, logs) =>
-    updateSession(set, sessionId, { agentLogs: logs }),
+  clearTask: (sessionId) => updateSession(set, sessionId, DEFAULT_SESSION_STATE),
 
-  setThinking: (sessionId, thinking) =>
-    updateSession(set, sessionId, { thinking }),
+  incrementStep: (sessionId) =>
+    updateSession(set, sessionId, (previous) => ({ stepCount: previous.stepCount + 1 })),
 
-  setPlanningThinking: (sessionId, thinking) =>
-    updateSession(set, sessionId, { planningThinking: thinking }),
+  addCommand: (sessionId, command) => {
+    updateSession(set, sessionId, (previous) => ({ queue: [...previous.queue, command] }));
+    return (get().sessions[sessionId]?.queue.length ?? 1) - 1;
+  },
+
+  updateCommand: (sessionId, index, updates) =>
+    updateSession(set, sessionId, (previous) => ({
+      queue: previous.queue.map((command, i) => (i === index ? { ...command, ...updates } : command)),
+    })),
+
+  streamPlanning: (sessionId, text) =>
+    updateSession(set, sessionId, (previous) => ({
+      chainNodes: previous.chainNodes.map((node) => (node.type === "planning" ? { ...node, content: text } : node)),
+    })),
 
   streamConclusion: (sessionId, text) =>
-    updateSession(set, sessionId, (prev) => {
-      // Atomically stream the conclusion text into a single live "Conclusion"
-      // chain node. The find-and-add happens inside one update so concurrent
-      // polls can never create duplicate conclusion nodes.
-      const existing = prev.chainNodes.find((n) => n.type === "complete");
-      const chainNodes = existing
-        ? prev.chainNodes.map((n) =>
-            n.id === existing.id
-              ? { ...n, content: text, status: n.status === "done" ? ("done" as const) : ("active" as const) }
-              : n
-          )
-        : [
-            ...prev.chainNodes,
-            {
-              id: genId(),
-              type: "complete" as const,
-              label: "Conclusion",
-              status: "active" as const,
-              content: text,
-            },
-          ];
-      return { conclusionThinking: text, chainNodes };
+    updateSession(set, sessionId, (previous) => {
+      const shown = previous.chainNodes.some((node) => node.type === "complete");
+      return {
+        conclusionThinking: text,
+        chainNodes: shown
+          ? previous.chainNodes.map((node) => (node.type === "complete" ? { ...node, content: text } : node))
+          : [
+              // Only one step at a time shows that it is in progress.
+              ...previous.chainNodes.map((node): ChainNode =>
+                node.type === "planning" && node.status === "active" ? { ...node, status: "done" } : node,
+              ),
+              { id: genId(), type: "complete", label: "Conclusion", status: "active", content: text },
+            ],
+      };
     }),
 
   addChainNode: (sessionId, node) => {
@@ -667,25 +408,17 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       ],
     })),
 
-  stageFileChange: (sessionId, change) =>
-    updateSession(set, sessionId, (prev) => ({
-      // Latest write per path wins: undoing must restore the content that
-      // existed before *this* turn, not before an earlier turn's write.
-      pendingFileChanges: [
-        ...prev.pendingFileChanges.filter((c) => c.path !== change.path),
-        change,
-      ],
-    })),
-
-  clearPendingFileChanges: (sessionId) =>
-    updateSession(set, sessionId, { pendingFileChanges: [] }),
-
-  captureWrittenContent: (sessionId, path, content) =>
-    updateSession(set, sessionId, (prev) => ({
-      pendingFileChanges: prev.pendingFileChanges.map((change) =>
-        change.path === path ? { ...change, writtenContent: content } : change,
-      ),
-    })),
+  recordTurnFileChange: (sessionId, change) =>
+    updateSession(set, sessionId, (previous) => {
+      const earlier = previous.pendingFileChanges.find((other) => other.path === change.path);
+      return {
+        pendingFileChanges: [
+          ...previous.pendingFileChanges.filter((other) => other !== earlier),
+          // Undoing goes back to the content from before the run.
+          earlier ? { ...change, previousContent: earlier.previousContent } : change,
+        ],
+      };
+    }),
 
   removeTurn: (sessionId, userMessageId) => {
     const current = get().sessions[sessionId];
@@ -703,75 +436,35 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
     updateSession(set, sessionId, {
       chatHistory,
-      chainNodes: lastAssistant?.chainNodes ?? [
-        { id: genId(), type: "planning", label: "Planning", subLabel: "", status: "active", content: "" },
-      ],
+      chainNodes: lastAssistant?.chainNodes ?? [],
       status: "idle",
       conclusionThinking: "",
-      lastMessage: null,
-      activeSubagent: null,
     });
   },
 
-  setActiveSubagent: (sessionId, subagent) =>
-    updateSession(set, sessionId, { activeSubagent: subagent }),
-
-  incrementStep: (sessionId) =>
-    updateSession(set, sessionId, (prev) => ({
-      stepCount: prev.stepCount + 1,
+  setFileChange: (sessionId, change) =>
+    updateSession(set, sessionId, (previous) => ({
+      filesChanged: [...previous.filesChanged.filter((file) => file.path !== change.path), change],
     })),
 
-  setAgentType: (sessionId, type) =>
-    updateSession(set, sessionId, { agentType: type }),
-
-  setAgentMode: (sessionId, mode) =>
-    updateSession(set, sessionId, { agentMode: mode }),
-
-  setActiveDrawerTab: (sessionId, tab) =>
-    updateSession(set, sessionId, { activeDrawerTab: tab }),
-
-  addFileChange: (sessionId, change) =>
-    updateSession(set, sessionId, (prev) => {
-      // Avoid duplicate path changes in the drawer
-      const filtered = prev.filesChanged.filter((f) => f.path !== change.path);
-      return {
-        filesChanged: [...filtered, { ...change, status: "pending" }],
-      };
-    }),
-
-  updateFileChangeStatus: (sessionId, path, status) =>
-    updateSession(set, sessionId, (prev) => ({
-      filesChanged: prev.filesChanged.map((f) =>
-        f.path === path ? { ...f, status } : f
-      ),
-    })),
-
-  setPendingToolCall: (sessionId, toolCall) =>
-    updateSession(set, sessionId, { pendingToolCall: toolCall }),
-
-  clearFileChanges: (sessionId) =>
-    updateSession(set, sessionId, { filesChanged: [], pendingToolCall: null, activeDrawerTab: null }),
+  setPendingToolCall: (sessionId, pendingToolCall) => updateSession(set, sessionId, { pendingToolCall }),
 
   setAgentModel: (sessionId, model) =>
     updateSession(set, sessionId, { model }),
 
   finalizeInterruptedRun: (sessionId) =>
-    updateSession(set, sessionId, (prev) => ({
-      // Any chain-of-thought node still spinning/waiting becomes terminal so the
-      // spinner (only shown for `active`) and stale `pending` cards disappear.
-      chainNodes: prev.chainNodes.map((n) =>
-        n.status === "active" || n.status === "pending"
-          ? { ...n, status: "failed" as const }
-          : n
+    updateSession(set, sessionId, (previous) => ({
+      chainNodes: previous.chainNodes.map((node): ChainNode =>
+        node.status === "active" || node.status === "pending" ? { ...node, status: "failed" } : node,
       ),
-      // Any queued command that never reached a terminal status is cancelled,
-      // clearing the Terminals-drawer "running"/"requires_action" loaders.
-      queue: prev.queue.map((c) =>
-        c.status === "running" || c.status === "requires_action" || c.status === "pending"
-          ? { ...c, status: "cancelled" as const }
-          : c
+      queue: previous.queue.map((command): AgentCommand =>
+        command.status === "running" || command.status === "requires_action"
+          ? { ...command, status: "cancelled" }
+          : command,
+      ),
+      filesChanged: previous.filesChanged.map((file): AgentFileChange =>
+        file.status === "pending" ? { ...file, status: "rejected" } : file,
       ),
       pendingToolCall: null,
-      activeSubagent: null,
     })),
 }));

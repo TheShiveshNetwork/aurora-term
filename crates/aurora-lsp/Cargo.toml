@@ -1,16 +1,14 @@
 [package]
-name = "aurora-lsp"
+name    = "aurora-lsp"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-aurora-core  = { workspace = true }
-tokio        = { workspace = true }
-serde        = { workspace = true }
-tracing      = { workspace = true }
+aurora-core    = { workspace = true }
+aurora-process = { workspace = true }
+serde          = { workspace = true }
+tokio          = { workspace = true }
+tracing        = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
-aurora-lsp-fetch = { workspace = true }
-serde_json = { workspace = true }
-sysinfo = { workspace = true }
+tempfile = { workspace = true }

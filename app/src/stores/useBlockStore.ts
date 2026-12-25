@@ -1,246 +1,79 @@
 import { create } from "zustand";
-import { Block } from "@aurora/types";
+import type { Block } from "@aurora/types";
 
+/** A dev server can print forever, so only the end of its output is kept. */
+const MAX_OUTPUT_CHARS = 200_000;
+
+/** Kept outside of the state, because it changes with each chunk and nothing shows it. */
 const runningOutputs = new Map<string, string>();
 
 interface BlockStore {
-  blocks: Record<string, Block[]>; // keyed by session_id
-  runningBlockId: Record<string, string | null>; // keyed by session_id
-  commandOutputReceived: Record<string, boolean>; // keyed by session_id
-  addBlock: (sessionId: string, block: Block) => void;
-  updateBlock: (sessionId: string, blockId: string, updates: Partial<Block>) => void;
-  setRunningBlockId: (sessionId: string, blockId: string | null) => void;
-  setCommandOutputReceived: (sessionId: string, received: boolean) => void;
-  appendBlockOutput: (sessionId: string, blockId: string, chunk: string) => void;
-  setAIExplain: (sessionId: string, blockId: string, explain: string) => void;
-  toggleBookmark: (sessionId: string, blockId: string) => void;
-  toggleCollapse: (sessionId: string, blockId: string) => void;
+  // Both are keyed by the id of the session.
+  blocks: Record<string, Block[]>;
+  runningBlockId: Record<string, string | null>;
+  /** Adds a command that starts now. */
+  startBlock: (sessionId: string, block: Block) => void;
+  appendBlockOutput: (blockId: string, chunk: string) => void;
+  /** Ends the running command of a session, if there is one. */
+  finishBlock: (sessionId: string, status: Exclude<Block["status"], "running">, exitCode?: number) => void;
+  /** Forgets the commands that are done. */
   clearBlocks: (sessionId: string) => void;
-  
-  // ── Compound Actions ───────────────────────────────────────────────────────
-  beginBlockExecution: (sessionId: string, block: Block) => void;
-  endBlockExecution: (sessionId: string) => void;
-
-  // ── Warp-Style Coordinates API ─────────────────────────────────────────────
-  beginBlock: (sessionId: string, command: string, anchorRow: number) => Block;
-  finalizeBlock: (sessionId: string, blockId: string, exitCode: number) => void;
-  setAnchorY: (sessionId: string, anchors: Record<string, { y: number; height?: number }>) => void;
+  /** Drops what is kept for a session whose tab is closed. */
+  forgetSession: (sessionId: string) => void;
 }
 
-export const useBlockStore = create<BlockStore>((set) => ({
+export function blockOutput(blockId: string): string {
+  return runningOutputs.get(blockId) ?? "";
+}
+
+export const useBlockStore = create<BlockStore>((set, get) => ({
   blocks: {},
   runningBlockId: {},
-  commandOutputReceived: {},
-  
-  addBlock: (sessionId, block) =>
-    set((state) => {
-      const sessionBlocks = state.blocks[sessionId] || [];
-      return {
-        blocks: {
-          ...state.blocks,
-          [sessionId]: [...sessionBlocks, block],
-        },
-      };
-    }),
-    
-  updateBlock: (sessionId, blockId, updates) =>
-    set((state) => {
-      const sessionBlocks = state.blocks[sessionId] || [];
-      const updated = sessionBlocks.map((b) =>
-        b.id === blockId ? { ...b, ...updates } : b
-      );
-      return {
-        blocks: {
-          ...state.blocks,
-          [sessionId]: updated,
-        },
-      };
-    }),
-    
-  setRunningBlockId: (sessionId, blockId) =>
-    set((state) => ({
-      runningBlockId: {
-        ...state.runningBlockId,
-        [sessionId]: blockId,
-      },
-    })),
-    
-  setCommandOutputReceived: (sessionId, received) =>
-    set((state) => {
-      if (state.commandOutputReceived[sessionId] === received) return state;
-      return {
-        commandOutputReceived: {
-          ...state.commandOutputReceived,
-          [sessionId]: received,
-        },
-      };
-    }),
-    
-  appendBlockOutput: (sessionId, blockId, chunk) => {
-    const current = runningOutputs.get(blockId) || "";
-    runningOutputs.set(blockId, current + chunk);
-  },
-    
-  setAIExplain: (sessionId, blockId, explain) =>
-    set((state) => {
-      const sessionBlocks = state.blocks[sessionId] || [];
-      const updated = sessionBlocks.map((b) =>
-        b.id === blockId ? { ...b, ai_explain: explain } : b
-      );
-      return {
-        blocks: {
-          ...state.blocks,
-          [sessionId]: updated,
-        },
-      };
-    }),
-    
-  toggleBookmark: (sessionId, blockId) =>
-    set((state) => {
-      const sessionBlocks = state.blocks[sessionId] || [];
-      const updated = sessionBlocks.map((b) =>
-        b.id === blockId ? { ...b, bookmarked: !b.bookmarked } : b
-      );
-      return {
-        blocks: {
-          ...state.blocks,
-          [sessionId]: updated,
-        },
-      };
-    }),
-    
-  toggleCollapse: (sessionId, blockId) =>
-    set((state) => {
-      const sessionBlocks = state.blocks[sessionId] || [];
-      const updated = sessionBlocks.map((b) =>
-        b.id === blockId ? { ...b, collapsed: !b.collapsed } : b
-      );
-      return {
-        blocks: {
-          ...state.blocks,
-          [sessionId]: updated,
-        },
-      };
-    }),
-    
-  clearBlocks: (sessionId) =>
-    set((state) => {
-      const copy = { ...state.blocks };
-      delete copy[sessionId];
-      return { blocks: copy };
-    }),
 
-  // ── Compound Action Implementations ────────────────────────────────────────
-  beginBlockExecution: (sessionId, block) => {
-    set((state) => {
-      const sessionBlocks = state.blocks[sessionId] || [];
-      return {
-        blocks: { ...state.blocks, [sessionId]: [...sessionBlocks, block] },
-        runningBlockId: { ...state.runningBlockId, [sessionId]: block.id },
-        commandOutputReceived: { ...state.commandOutputReceived, [sessionId]: false },
-      };
-    });
-  },
-
-  endBlockExecution: (sessionId) => {
+  startBlock: (sessionId, block) => {
+    const replaced = get().runningBlockId[sessionId];
+    if (replaced) runningOutputs.delete(replaced);
     set((state) => ({
-      runningBlockId: { ...state.runningBlockId, [sessionId]: null },
-      commandOutputReceived: { ...state.commandOutputReceived, [sessionId]: false },
+      blocks: { ...state.blocks, [sessionId]: [...(state.blocks[sessionId] ?? []), block] },
+      runningBlockId: { ...state.runningBlockId, [sessionId]: block.id },
     }));
   },
 
-  // ── Warp-Style Coordinates API Implementations ─────────────────────────────
-  beginBlock: (sessionId, command, anchorRow) => {
-    const blockId = "block-" + Math.random().toString(36).substring(2, 11);
-    const newBlock: Block = {
-      id: blockId,
-      session_id: sessionId,
-      command,
-      started_at: Date.now(),
-      status: "running",
-      output_type: "plain",
-      collapsed: false,
-      bookmarked: false,
-      output_summary: "",
-      anchor_row: anchorRow,
-      output_row_end: anchorRow,
-      anchor_y: 0,
-      output_height_px: undefined,
-    };
-
-    set((state) => {
-      const sessionBlocks = state.blocks[sessionId] || [];
-      return {
-        blocks: {
-          ...state.blocks,
-          [sessionId]: [...sessionBlocks, newBlock],
-        },
-        runningBlockId: {
-          ...state.runningBlockId,
-          [sessionId]: blockId,
-        },
-      };
-    });
-
-    return newBlock;
+  appendBlockOutput: (blockId, chunk) => {
+    runningOutputs.set(blockId, (blockOutput(blockId) + chunk).slice(-MAX_OUTPUT_CHARS));
   },
 
-  finalizeBlock: (sessionId, blockId, exitCode) => {
-    set((state) => {
-      const sessionBlocks = state.blocks[sessionId] || [];
-      const outputSummary = runningOutputs.get(blockId) || "";
-      runningOutputs.delete(blockId);
-      const updated = sessionBlocks.map((b) =>
-        b.id === blockId
-          ? {
-              ...b,
-              exit_code: exitCode,
-              status: (exitCode === 0 ? "success" : "error") as Block["status"],
-              finished_at: Date.now(),
-              output_summary: outputSummary,
-            }
-          : b
-      );
-      return {
-        blocks: {
-          ...state.blocks,
-          [sessionId]: updated,
-        },
-        runningBlockId: {
-          ...state.runningBlockId,
-          [sessionId]: null,
-        },
-      };
-    });
+  finishBlock: (sessionId, status, exitCode) => {
+    const blockId = get().runningBlockId[sessionId];
+    if (!blockId) return;
+    const result = { status, exit_code: exitCode, finished_at: Date.now(), output_summary: blockOutput(blockId) };
+    runningOutputs.delete(blockId);
+    set((state) => ({
+      blocks: {
+        ...state.blocks,
+        [sessionId]: (state.blocks[sessionId] ?? []).map((block) =>
+          block.id === blockId ? { ...block, ...result } : block,
+        ),
+      },
+      runningBlockId: { ...state.runningBlockId, [sessionId]: null },
+    }));
   },
 
-  setAnchorY: (sessionId, anchors) => {
+  clearBlocks: (sessionId) =>
+    set((state) => ({
+      blocks: {
+        ...state.blocks,
+        [sessionId]: (state.blocks[sessionId] ?? []).filter((block) => block.status === "running"),
+      },
+    })),
+
+  forgetSession: (sessionId) => {
+    const running = get().runningBlockId[sessionId];
+    if (running) runningOutputs.delete(running);
     set((state) => {
-      const sessionBlocks = state.blocks[sessionId] || [];
-      let changed = false;
-      const updated = sessionBlocks.map((b) => {
-        const coords = anchors[b.id];
-        if (coords) {
-          const nextY = coords.y;
-          const nextHeight = coords.height ?? b.output_height_px;
-          if (b.anchor_y !== nextY || b.output_height_px !== nextHeight) {
-            changed = true;
-            return {
-              ...b,
-              anchor_y: nextY,
-              output_height_px: nextHeight,
-            };
-          }
-        }
-        return b;
-      });
-      if (!changed) return state;
-      return {
-        blocks: {
-          ...state.blocks,
-          [sessionId]: updated,
-        },
-      };
+      const { [sessionId]: _blocks, ...blocks } = state.blocks;
+      const { [sessionId]: _running, ...runningBlockId } = state.runningBlockId;
+      return { blocks, runningBlockId };
     });
   },
 }));

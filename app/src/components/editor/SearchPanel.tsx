@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
-import { EditorSelection, type Compartment } from "@codemirror/state";
-import { setSearchQuery, SearchQuery, replaceAll, selectSelectionMatches, openSearchPanel, closeSearchPanel } from "@codemirror/search";
+import type { Compartment } from "@codemirror/state";
+import { setSearchQuery, SearchQuery, replaceAll, openSearchPanel, closeSearchPanel, selectMatches } from "@codemirror/search";
 import { centerFindNext, centerFindPrevious } from "../../lib/editorScroll";
 import { X, ChevronDown, ArrowUp, ArrowDown, Combine } from "lucide-react";
 
@@ -135,33 +135,11 @@ export function SearchPanel({ view, onClose, initialFindText = "", searchPanelCo
     }
   }, [view, findText, replaceText, caseSensitive]);
 
-  const handleSelectAll = useCallback(async () => {
-    if (findText) {
-      const doc = view.state.doc.toString();
-      const ranges: any[] = [];
-
-      let pos = 0;
-      while (true) {
-        let index = -1;
-        if (caseSensitive) {
-          index = doc.indexOf(findText, pos);
-        } else {
-          index = doc.toLowerCase().indexOf(findText.toLowerCase(), pos);
-        }
-        if (index === -1) break;
-        ranges.push(EditorSelection.range(index, index + findText.length));
-        pos = index + findText.length;
-      }
-
-      if (ranges.length > 0) {
-        view.dispatch({
-          selection: EditorSelection.create(ranges)
-        });
-        view.focus();
-        onClose();
-      }
-    }
-  }, [view, findText, caseSensitive, onClose]);
+  const handleSelectAll = useCallback(() => {
+    if (!findText || !selectMatches(view)) return;
+    view.focus();
+    onClose();
+  }, [view, findText, onClose]);
 
   const handleClose = useCallback(() => {
     closeSearchPanel(view);

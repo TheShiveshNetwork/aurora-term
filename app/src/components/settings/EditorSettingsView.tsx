@@ -1,23 +1,9 @@
-import React, { useContext } from "react";
-import { SettingsContext, SectionTitle, FieldRow } from "./SettingsShared";
+import { useSettings, SectionTitle, FieldRow } from "./SettingsShared";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
-import {
-  NumberField,
-  NumberFieldDecrement,
-  NumberFieldGroup,
-  NumberFieldIncrement,
-  NumberFieldInput,
-} from "@/components/reui/number-field";
+import { NumberInput } from "../ui/NumberInput";
 
 export default function EditorSettingsView() {
-  const context = useContext(SettingsContext);
-  if (!context) return null;
-  const { draft, updateDraft } = context;
-
-  const fontSize = draft.config.terminal.font_size;
-  const cursorStyle = draft.config.terminal.cursor_style;
-  const cursorBlink = draft.config.terminal.cursor_blink;
-  const editorFontSize = draft.config.editor.font_size;
+  const { draft, updateDraft } = useSettings();
 
   return (
     <div className="space-y-5">
@@ -25,25 +11,12 @@ export default function EditorSettingsView() {
 
       <div id="setting-editor-font-size">
         <FieldRow label="Editor Font Size" description="Font size for the file editor (CodeMirror).">
-          <NumberField
-            value={editorFontSize}
+          <NumberInput
+            value={draft.config.editor.font_size}
             min={8}
             max={48}
-            step={1}
-            size="sm"
-            onValueChange={(v) => {
-              if (typeof v === "number" && Number.isFinite(v)) {
-                const clamped = Math.max(8, Math.min(48, Math.round(v)));
-                updateDraft((d) => { d.config.editor.font_size = clamped; });
-              }
-            }}
-          >
-            <NumberFieldGroup className="w-10 rounded-sm">
-              <NumberFieldDecrement className="rounded-s-sm" />
-              <NumberFieldInput />
-              <NumberFieldIncrement className="rounded-e-sm" />
-            </NumberFieldGroup>
-          </NumberField>
+            onChange={(size) => updateDraft((d) => { d.config.editor.font_size = size; })}
+          />
         </FieldRow>
       </div>
 

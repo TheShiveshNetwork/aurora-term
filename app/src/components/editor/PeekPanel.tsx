@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
-import { PeekResult } from "../../extensions/lsp/client";
+import type { PeekResult } from "../../extensions/lsp/client";
+import { baseName } from "../../lib/paths";
 
 interface PeekPanelProps {
   peek: PeekResult;
@@ -7,20 +8,13 @@ interface PeekPanelProps {
   onClose: () => void;
 }
 
-// Inline "peek definition" preview: shows the target file's name and a window of
-// its source around the definition (with the definition lines highlighted).
-// Clicking the header or a line navigates to that location and closes the peek.
+/** The lines around a definition. A click on them goes there. */
 export function PeekPanel({ peek, onNavigate, onClose }: PeekPanelProps) {
-  const fileName = peek.path.split(/[/\\]/).pop() || peek.path;
+  const fileName = baseName(peek.path);
 
   return (
     <div
-      className="absolute top-12 right-3 z-40 w-[520px] max-w-[80%] max-h-[60%] flex flex-col rounded-xl overflow-hidden shadow-2xl border border-outline-variant/20"
-      style={{
-        background: "rgba(15,18,25,0.92)",
-        backdropFilter: "blur(24px)",
-        WebkitBackdropFilter: "blur(24px)",
-      }}
+      className="absolute top-12 right-3 z-40 w-[520px] max-w-[80%] max-h-[60%] flex flex-col rounded-xl overflow-hidden shadow-2xl border border-outline-variant/20 bg-[rgba(15,18,25,0.92)] backdrop-blur-xl"
     >
       <div className="flex items-center justify-between px-3 py-2 border-b border-white/8 shrink-0">
         <button className="flex items-center gap-2 min-w-0 text-left hover:opacity-80 transition-opacity" onClick={onNavigate} title={peek.path}>

@@ -1,11 +1,5 @@
-import React from "react";
-import { ProviderName } from "@aurora/types";
-import { ProviderRegistry } from "../../lib/providers";
-
-export const DISPLAY_NAMES: Record<ProviderName, string> = {} as Record<ProviderName, string>;
-for (const p of ProviderRegistry.getAll()) {
-  DISPLAY_NAMES[p.id] = p.displayName;
-}
+import type { ProviderName } from "@aurora/types";
+import { getProvider } from "../../lib/providers";
 
 interface ProviderIconProps {
   name: ProviderName;
@@ -14,7 +8,7 @@ interface ProviderIconProps {
 }
 
 export function ProviderIcon({ name, size = 20, className = "" }: ProviderIconProps) {
-  const info = ProviderRegistry.get(name);
+  const info = getProvider(name);
   return (
     <svg
       role="img"

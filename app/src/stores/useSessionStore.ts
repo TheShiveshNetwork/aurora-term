@@ -1,15 +1,14 @@
 import { create } from "zustand";
-import { Tab } from "@aurora/types";
+import type { Tab } from "@aurora/types";
 
 interface SessionStore {
   tabs: Tab[];
   activeTabId: string | null;
   alternateBufferActive: Record<string, boolean>; // keyed by sessionId
-  sessionBusy: Record<string, boolean>; // keyed by sessionId — a foreground command is running in the shell
+  sessionBusy: Record<string, boolean>; // keyed by sessionId: a foreground command is running in the shell
   addTab: (tab: Tab) => void;
   removeTab: (id: string) => void;
   setActiveTabId: (id: string) => void;
-  updateTabCwd: (id: string, cwd: string) => void;
   updateTab: (id: string, partial: Partial<Tab>) => void;
   reorderTabs: (fromIndex: number, toIndex: number) => void;
   setAlternateBufferActive: (id: string, active: boolean) => void;
@@ -35,16 +34,16 @@ export const useSessionStore = create<SessionStore>((set) => ({
       if (state.activeTabId === id) {
         newActiveTabId = filteredTabs.length > 0 ? filteredTabs[filteredTabs.length - 1].id : null;
       }
+      const { [id]: _alternate, ...alternateBufferActive } = state.alternateBufferActive;
+      const { [id]: _busy, ...sessionBusy } = state.sessionBusy;
       return {
         tabs: filteredTabs,
         activeTabId: newActiveTabId,
+        alternateBufferActive,
+        sessionBusy,
       };
     }),
   setActiveTabId: (id) => set({ activeTabId: id }),
-  updateTabCwd: (id, cwd) =>
-    set((state) => ({
-      tabs: state.tabs.map((t) => (t.id === id ? { ...t, cwd } : t)),
-    })),
   updateTab: (id, partial) =>
     set((state) => ({
       tabs: state.tabs.map((t) => (t.id === id ? { ...t, ...partial } : t)),

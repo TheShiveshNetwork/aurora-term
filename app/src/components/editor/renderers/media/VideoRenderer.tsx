@@ -86,9 +86,9 @@ export function VideoRenderer({ filePath }: VideoRendererProps) {
     const el = videoContainerRef.current;
     if (!el) return;
     if (!document.fullscreenElement) {
-      el.requestFullscreen().then(() => setIsVideoFullscreen(true)).catch(() => {});
+      el.requestFullscreen().catch((error) => console.warn("Failed to enter fullscreen:", error));
     } else {
-      document.exitFullscreen().then(() => setIsVideoFullscreen(false)).catch(() => {});
+      document.exitFullscreen().catch((error) => console.warn("Failed to leave fullscreen:", error));
     }
   }, []);
 

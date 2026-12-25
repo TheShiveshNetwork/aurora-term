@@ -1,6 +1,5 @@
-/// Unified error type for the entire aurora-term workspace.
-/// No external crate dependencies in From impls — conversions
-/// happen at call sites via `.map_err(|e| AppError::Xx(e.to_string()))`.
+/// Unified error type for the whole workspace. Errors of external crates are
+/// converted where they occur, so this crate does not depend on them.
 #[derive(Debug, thiserror::Error, serde::Serialize)]
 pub enum AppError {
     #[error("PTY error: {0}")]
@@ -17,8 +16,6 @@ pub enum AppError {
     Sidecar(String),
     #[error("LSP error: {0}")]
     Lsp(String),
-    #[error("Cloud error: {0}")]
-    Cloud(String),
     #[error("Update error: {0}")]
     Update(String),
 }

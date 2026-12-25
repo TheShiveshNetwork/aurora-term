@@ -1,75 +1,78 @@
-import { AppContextMenu as AppContextMenuState } from "../../stores/useAppShellStore";
+import { useEffect } from "react";
+import { type EditorCommand, runEditorCommand } from "../../lib/editorCommands";
+import { notifyError } from "../../lib/notify";
+import { onClosePopups } from "../../lib/popups";
+import { runFile } from "../../lib/runFile";
+import { useAppShellStore } from "../../stores/useAppShellStore";
+import { useBlockStore } from "../../stores/useBlockStore";
+import { useSessionStore } from "../../stores/useSessionStore";
 import { MenuView, MenuViewItem, MenuViewSeparator } from "../ui/MenuView";
 
-interface AppContextMenuProps {
-  contextMenu: AppContextMenuState;
-  onPaste: () => void;
-  onCopySelection: () => void;
-  onCutSelection: () => void;
-  onClearTerminal: () => void;
-  onSelectAll: () => void;
-  onGoToDefinition: () => void;
-  onPeekDefinition: () => void;
-  onFindReferences: () => void;
-  onRenameSymbol: () => void;
-  onChangeAllOccurrences: () => void;
-  onFormatDocument: () => void;
-  onRunFile: () => void;
+function clearTerminal(sessionId: string) {
+  window.dispatchEvent(new CustomEvent("terminal-clear", { detail: { sessionId } }));
+  useBlockStore.getState().clearBlocks(sessionId);
+  useAppShellStore.getState().clearSessionInteracted(sessionId);
 }
 
-export function AppContextMenu({ contextMenu, onPaste, onCopySelection, onCutSelection, onClearTerminal, onSelectAll, onGoToDefinition, onPeekDefinition, onFindReferences, onRenameSymbol, onChangeAllOccurrences, onFormatDocument, onRunFile }: AppContextMenuProps) {
-  if (!contextMenu) return null;
+async function pasteIntoInput(tabId: string) {
+  const text = await navigator.clipboard.readText();
+  if (text) useAppShellStore.getState().appendCommandInput(tabId, text);
+}
+
+/** The context menu of the terminal, the command bar and the editor. */
+export function AppContextMenu() {
+  const menu = useAppShellStore((state) => state.contextMenu);
+  const activeTabId = useSessionStore((state) => state.activeTabId);
+  const close = useAppShellStore.getState().clearContextMenu;
+  useEffect(() => onClosePopups(close), [close]);
+
+  if (!menu || !activeTabId) return null;
+  const { source, selectedText, filePath } = menu;
+
+  const item = (label: string, action: () => void, danger = false) => (
+    <MenuViewItem
+      variant="rightclick"
+      danger={danger}
+      onClick={() => {
+        close();
+        action();
+      }}
+    >
+      {label}
+    </MenuViewItem>
+  );
+  const editorItem = (label: string, command: EditorCommand) =>
+    item(label, () => runEditorCommand(activeTabId, command));
+
+  if (source === "file") {
+    return (
+      <MenuView variant="rightclick" open anchorX={menu.x} anchorY={menu.y} onClose={close}>
+        {editorItem("Copy", "copy")}
+        {editorItem("Cut", "cut")}
+        {editorItem("Paste", "paste")}
+        <MenuViewSeparator />
+        {editorItem("Select All", "select-all")}
+        {editorItem("Change All Occurrences", "change-all-occurrences")}
+        <MenuViewSeparator />
+        {editorItem("Go to Definition", "go-to-definition")}
+        {editorItem("Peek Definition", "peek-definition")}
+        {editorItem("Find All References", "find-references")}
+        {editorItem("Rename Symbol", "rename-symbol")}
+        <MenuViewSeparator />
+        {editorItem("Format Document", "format")}
+        {filePath && item("Run / Debug", () => void runFile(filePath))}
+      </MenuView>
+    );
+  }
 
   return (
-    <MenuView variant="rightclick" open anchorX={contextMenu.x} anchorY={contextMenu.y} onClose={() => {}}>
-      <MenuViewItem variant="rightclick" onClick={onCopySelection}>
-        Copy
-      </MenuViewItem>
-      <MenuViewItem variant="rightclick" onClick={onCutSelection}>
-        Cut
-      </MenuViewItem>
-      <MenuViewItem variant="rightclick" onClick={onPaste}>
-        Paste
-      </MenuViewItem>
-
-      {contextMenu.source === "terminal" && (
+    <MenuView variant="rightclick" open anchorX={menu.x} anchorY={menu.y} onClose={close}>
+      {selectedText && item("Copy", () => void navigator.clipboard.writeText(selectedText).catch(notifyError))}
+      {item("Paste", () => void pasteIntoInput(activeTabId).catch(notifyError))}
+      {source === "terminal" && (
         <>
           <MenuViewSeparator />
-          <MenuViewItem variant="rightclick" danger onClick={onClearTerminal}>
-            Clear Terminal
-          </MenuViewItem>
-        </>
-      )}
-
-      {contextMenu.source === "file" && (
-        <>
-          <MenuViewSeparator />
-          <MenuViewItem variant="rightclick" onClick={onSelectAll}>
-            Select All
-          </MenuViewItem>
-          <MenuViewItem variant="rightclick" onClick={onChangeAllOccurrences}>
-            Change All Occurrences
-          </MenuViewItem>
-          <MenuViewSeparator />
-          <MenuViewItem variant="rightclick" onClick={onGoToDefinition}>
-            Go to Definition
-          </MenuViewItem>
-          <MenuViewItem variant="rightclick" onClick={onPeekDefinition}>
-            Peek Definition
-          </MenuViewItem>
-          <MenuViewItem variant="rightclick" onClick={onFindReferences}>
-            Find All References
-          </MenuViewItem>
-          <MenuViewItem variant="rightclick" onClick={onRenameSymbol}>
-            Rename Symbol
-          </MenuViewItem>
-          <MenuViewSeparator />
-          <MenuViewItem variant="rightclick" onClick={onFormatDocument}>
-            Format Document
-          </MenuViewItem>
-          <MenuViewItem variant="rightclick" onClick={onRunFile}>
-            Run / Debug
-          </MenuViewItem>
+          {item("Clear Terminal", () => clearTerminal(activeTabId), true)}
         </>
       )}
     </MenuView>
