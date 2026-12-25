@@ -1,46 +1,27 @@
-import React, { useState } from "react";
+import type { MouseEvent, ReactNode } from "react";
 
 interface IconButtonProps {
-  icon: React.ReactNode;
-  onClick?: (e: React.MouseEvent) => void;
-  tooltip?: string;
+  title: string;
+  onClick: (event: MouseEvent) => void;
+  /** Small ones fit into the rows of a list. */
+  size?: "small" | "medium";
   active?: boolean;
-  disabled?: boolean;
-  size?: "sm" | "md" | "lg";
-  className?: string;
-  style?: React.CSSProperties;
-  variant?: "ghost" | "primary" | "danger";
+  children: ReactNode;
 }
 
-const SIZE_MAP = { sm: "w-7 h-7", md: "w-8 h-8", lg: "w-9 h-9" };
-const ICON_SIZE_MAP = { sm: 14, md: 16, lg: 18 };
+const SIZES = { small: "w-5 h-5 [&_svg]:w-3 [&_svg]:h-3", medium: "w-6 h-6" };
 
-export function IconButton({
-  icon,
-  onClick,
-  tooltip,
-  active,
-  disabled,
-  size = "md",
-  className = "",
-  style,
-  variant = "ghost",
-}: IconButtonProps) {
-  const [hovered, setHovered] = useState(false);
-
-  const bgColor = active ? "rgba(255,255,255,0.1)" : hovered ? "rgba(255,255,255,0.06)" : "transparent";
-  const textColor = variant === "danger" && hovered ? "#FF6B6B" : active ? "#E8EAF0" : hovered ? "#E8EAF0" : "rgba(232,234,240,0.35)";
-
+export function IconButton({ title, onClick, size = "medium", active = false, children }: IconButtonProps) {
   return (
     <button
+      type="button"
+      title={title}
       onClick={onClick}
-      disabled={disabled}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      className={`flex items-center justify-center rounded-lg transition-all cursor-pointer disabled:opacity-40 disabled:cursor-default bg-[${bgColor}] color-[${textColor}] ${SIZE_MAP[size]} ${className}`}
-      title={tooltip}
+      className={`shrink-0 flex items-center justify-center rounded-[6px] cursor-pointer transition-colors hover:bg-white/[0.07] hover:text-[#E8EAF0] ${SIZES[size]} ${
+        active ? "bg-white/[0.07] text-[#E8EAF0]" : "text-[rgba(232,234,240,0.4)]"
+      }`}
     >
-      <span style={{ fontSize: ICON_SIZE_MAP[size], display: "inline-flex" }}>{icon}</span>
+      {children}
     </button>
   );
 }

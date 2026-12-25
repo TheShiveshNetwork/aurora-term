@@ -3,7 +3,7 @@ import { findNext as cmFindNext, findPrevious as cmFindPrevious } from "@codemir
 
 // Scroll the editor viewport so `pos` sits roughly vertically centered, with a
 // small margin so matches/definitions aren't jammed against the edge.
-export function centerOnPos(view: EditorView, pos: number): void {
+function centerOnPos(view: EditorView, pos: number): void {
   view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "center", yMargin: 48 }) });
 }
 

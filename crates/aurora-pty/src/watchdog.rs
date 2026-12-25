@@ -1,108 +1,117 @@
-// ─────────────────────────────────────────────────────────────────────────────
-// Process watchdog — detects whether a foreground command is running inside a
-// shell by walking the shell's descendant process tree.
-//
-// xterm/PTY data alone cannot tell us if a process is still running: a shell
-// stays alive while its foreground child executes, and the prompt sentinel only
-// appears after the child exits. Polling the process tree is the authoritative
-// cross-platform signal used by real terminal emulators.
-//
-// No Tauri, no I/O beyond the process table snapshot.
-// ─────────────────────────────────────────────────────────────────────────────
+//! Detects whether a foreground command is running inside a shell by looking at
+//! the shell's child processes. Terminal output cannot tell: a shell stays
+//! silent while its child runs, and the prompt only returns afterwards.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use aurora_core::AppError;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+use tokio::sync::mpsc::UnboundedSender;
 
-use crate::session::PtyEvent;
+use crate::session::{spawn_thread, PtyEvent, PtyEventKind, SessionInfo};
 
-/// How often the process table is re-scanned. Kept short enough for snappy
-/// busy/idle transitions without hammering the OS.
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
 
-/// Console infrastructure that can briefly appear in the shell's tree but is
-/// never a user command. Matched case-insensitively.
-const INFRA_PROCESS_NAMES: &[&str] = &["conhost.exe", "openconsole.exe", "windowsterminal.exe"];
+/// Console infrastructure that appears below a shell but is never a user
+/// command.
+const INFRASTRUCTURE: &[&str] = &["conhost.exe", "openconsole.exe", "windowsterminal.exe"];
 
-fn is_infra_process(name: &OsStr) -> bool {
-    let lower = name.to_string_lossy().to_ascii_lowercase();
-    INFRA_PROCESS_NAMES.contains(&lower.as_str())
+struct WatchedShell {
+    session: Arc<SessionInfo>,
+    events: UnboundedSender<PtyEvent>,
+    busy: Option<bool>,
 }
 
-/// True when `shell_pid` has at least one live descendant (excluding console
-/// infrastructure). The shell itself is never counted.
-fn shell_has_foreground_children(system: &System, shell_pid: u32) -> bool {
-    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
-    for (pid, process) in system.processes() {
-        if is_infra_process(process.name()) {
-            continue;
+impl WatchedShell {
+    fn set_busy(&mut self, busy: bool) {
+        if self.busy != Some(busy) {
+            self.busy = Some(busy);
+            let _ = self.events.send(PtyEvent {
+                session: self.session.clone(),
+                kind: PtyEventKind::Busy(busy),
+            });
         }
-        if let Some(parent) = process.parent() {
-            children
-                .entry(parent.as_u32())
-                .or_default()
-                .push(pid.as_u32());
+    }
+}
+
+#[derive(Default)]
+struct WatchdogState {
+    shells: HashMap<u32, WatchedShell>,
+    is_polling: bool,
+}
+
+/// Watches every shell from one thread, because each poll reads the whole
+/// process table. The thread ends when the last shell is gone.
+#[derive(Clone, Default)]
+pub(crate) struct Watchdog {
+    state: Arc<Mutex<WatchdogState>>,
+}
+
+impl Watchdog {
+    pub(crate) fn watch(
+        &self,
+        shell_pid: u32,
+        session: Arc<SessionInfo>,
+        events: UnboundedSender<PtyEvent>,
+    ) -> Result<(), AppError> {
+        let mut state = self.lock();
+        if !state.is_polling {
+            let watchdog = self.clone();
+            spawn_thread("pty-watchdog", move || watchdog.poll())?;
+            state.is_polling = true;
+        }
+        state.shells.insert(
+            shell_pid,
+            WatchedShell {
+                session,
+                events,
+                busy: None,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn unwatch(&self, shell_pid: u32) {
+        if let Some(mut shell) = self.lock().shells.remove(&shell_pid) {
+            shell.set_busy(false);
         }
     }
 
-    let mut stack: Vec<u32> = vec![shell_pid];
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    while let Some(pid) = stack.pop() {
-        if !seen.insert(pid) {
-            continue;
-        }
-        if let Some(kids) = children.get(&pid) {
-            stack.extend(kids.iter().copied());
-        }
-    }
-
-    // Anything reachable beyond the shell process itself means a foreground
-    // command is running.
-    seen.len() > 1
-}
-
-/// Spawns the watchdog for a PTY session. Runs forever on the blocking pool,
-/// polling the process table every `POLL_INTERVAL` and forwarding `PtyEvent::Busy`
-/// through `sender` whenever the busy state flips. Exits once the shell process
-/// is gone, emitting a final `busy = false` if it was previously true.
-pub fn start_process_watchdog(
-    session_id: String,
-    shell_pid: u32,
-    sender: tokio::sync::mpsc::UnboundedSender<PtyEvent>,
-) {
-    tokio::task::spawn_blocking(move || {
-        let session_id_arc: std::sync::Arc<str> = session_id.into();
+    fn poll(&self) {
         let mut system = System::new();
-        let mut last_busy: Option<bool> = None;
-
         loop {
-            // We only need pid/parent/name, so skip the expensive CPU/mem info.
-            system.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                ProcessRefreshKind::new(),
-            );
-
-            if system.process(Pid::from_u32(shell_pid)).is_none() {
-                if last_busy != Some(false) {
-                    let _ = sender.send(PtyEvent::Busy {
-                        session_id: session_id_arc.clone(),
-                        busy: false,
-                    });
+            {
+                let mut state = self.lock();
+                if state.shells.is_empty() {
+                    state.is_polling = false;
+                    return;
                 }
-                break;
             }
-
-            let busy = shell_has_foreground_children(&system, shell_pid);
-            if last_busy != Some(busy) {
-                let _ = sender.send(PtyEvent::Busy {
-                    session_id: session_id_arc.clone(),
-                    busy,
-                });
-                last_busy = Some(busy);
+            system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+            let parents: HashSet<u32> = system
+                .processes()
+                .values()
+                .filter(|process| !is_infrastructure(process.name()))
+                .filter_map(|process| process.parent())
+                .map(|parent| parent.as_u32())
+                .collect();
+            for (shell_pid, shell) in &mut self.lock().shells {
+                shell.set_busy(parents.contains(shell_pid));
             }
-
             std::thread::sleep(POLL_INTERVAL);
         }
-    });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, WatchdogState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn is_infrastructure(name: &OsStr) -> bool {
+    INFRASTRUCTURE
+        .iter()
+        .any(|infrastructure| name.eq_ignore_ascii_case(infrastructure))
 }

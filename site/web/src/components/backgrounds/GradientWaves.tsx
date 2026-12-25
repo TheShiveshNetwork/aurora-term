@@ -1,44 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { Renderer, Program, Mesh, Triangle } from 'ogl';
-
-export type GradientWavesDetail = 'low' | 'medium' | 'high';
-
-export interface GradientWavesProps {
-  horizonColor?: string;
-  waveColor?: string;
-  crestColor?: string;
-  speed?: number;
-  amplitude?: number;
-  waveScale?: number;
-  waveRatio?: number;
-  swell?: number;
-  turbulence?: number;
-  tilt?: number;
-  zoom?: number;
-  height?: number;
-  fogDepth?: number;
-  detail?: GradientWavesDetail;
-  brightness?: number;
-  opacity?: number;
-  mouseInteraction?: boolean;
-  parallaxStrength?: number;
-  grain?: boolean;
-  grainIntensity?: number;
-  className?: string;
-  onReady?: () => void;
-}
-
-const hexToRgb = (hex: string): [number, number, number] => {
-  const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-  if (!result) return [1, 1, 1];
-  return [parseInt(result[1], 16) / 255, parseInt(result[2], 16) / 255, parseInt(result[3], 16) / 255];
-};
-
-const detailToSteps = (detail: GradientWavesDetail): number => {
-  if (detail === 'low') return 40.0;
-  if (detail === 'high') return 110.0;
-  return 70.0;
-};
+import { Color, Mesh, Program, Renderer, Triangle } from 'ogl';
+import { useEffect, useRef } from 'react';
 
 const vertex = `#version 300 es
 in vec2 position;
@@ -152,41 +113,9 @@ void main() {
 }
 `;
 
-type GradientWavesCtx = {
-  renderer: InstanceType<typeof Renderer>;
-  program: InstanceType<typeof Program>;
-  mesh: InstanceType<typeof Mesh>;
-};
-const ctxMap = new WeakMap<HTMLDivElement, GradientWavesCtx>();
-
-const GradientWaves: React.FC<GradientWavesProps> = ({
-  horizonColor = '#5227FF',
-  waveColor = '#FF9FFC',
-  crestColor = '#FFFFFF',
-  speed = 0.4,
-  amplitude = 2.5,
-  waveScale = 0.6,
-  waveRatio = 0.9,
-  swell = 35,
-  turbulence = 20,
-  tilt = 1.11,
-  zoom = 1.0,
-  height = 5.5,
-  fogDepth = 15,
-  detail = 'medium',
-  brightness = 1.0,
-  opacity = 1.0,
-  mouseInteraction = true,
-  parallaxStrength = 0.5,
-  grain = true,
-  grainIntensity = 0.05,
-  className = '',
-  onReady
-}) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const enableMouseRef = useRef<boolean>(mouseInteraction);
-  const onReadyRef = useRef(onReady);
-  onReadyRef.current = onReady;
+/** An animated landscape that reacts to the mouse. */
+export default function GradientWaves() {
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -203,7 +132,6 @@ const GradientWaves: React.FC<GradientWavesProps> = ({
       });
     } catch (error) {
       console.warn('GradientWaves: WebGL could not be initialized.', error);
-      onReadyRef.current?.();
       return;
     }
 
@@ -240,21 +168,13 @@ const GradientWaves: React.FC<GradientWavesProps> = ({
         uMouse: { value: new Float32Array([0.5, 0.5]) },
         uParallax: { value: 0.5 },
         uEnableMouse: { value: true },
-        uHorizonColor: { value: new Float32Array([1, 1, 1]) },
-        uWaveColor: { value: new Float32Array([1, 1, 1]) },
-        uCrestColor: { value: new Float32Array([1, 1, 1]) }
+        uHorizonColor: { value: new Color('#5227FF') },
+        uWaveColor: { value: new Color('#FF9FFC') },
+        uCrestColor: { value: new Color('#FFFFFF') }
       }
     });
 
     const mesh = new Mesh(gl, { geometry, program });
-    ctxMap.set(container, { renderer, program, mesh });
-
-    let reported = false;
-    const reportReady = () => {
-      if (reported) return;
-      reported = true;
-      onReadyRef.current?.();
-    };
 
     const setSize = () => {
       const rect = container.getBoundingClientRect();
@@ -265,7 +185,6 @@ const GradientWaves: React.FC<GradientWavesProps> = ({
       res[0] = gl.drawingBufferWidth;
       res[1] = gl.drawingBufferHeight;
       renderer.render({ scene: mesh });
-      reportReady();
     };
 
     const ro = new ResizeObserver(setSize);
@@ -294,8 +213,8 @@ const GradientWaves: React.FC<GradientWavesProps> = ({
 
     const loop = (t: number) => {
       (program.uniforms.iTime as { value: number }).value = (t - t0) * 0.001;
-      const tx = enableMouseRef.current ? targetMouse[0] : 0.5;
-      const ty = enableMouseRef.current ? targetMouse[1] : 0.5;
+      const tx = targetMouse[0];
+      const ty = targetMouse[1];
       currentMouse[0] += 0.05 * (tx - currentMouse[0]);
       currentMouse[1] += 0.05 * (ty - currentMouse[1]);
       const m = (program.uniforms.uMouse as { value: Float32Array }).value;
@@ -339,80 +258,10 @@ const GradientWaves: React.FC<GradientWavesProps> = ({
       document.removeEventListener('visibilitychange', onVisibility);
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerleave', onPointerLeave);
-      ctxMap.delete(container);
-      try {
-        container.removeChild(canvas);
-      } catch {}
+      canvas.remove();
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     };
   }, []);
 
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const ctx = ctxMap.get(container);
-    if (!ctx) return;
-    const { program } = ctx;
-    const u = program.uniforms as Record<string, { value: any }>;
-
-    enableMouseRef.current = mouseInteraction;
-
-    u.uSpeed.value = speed;
-    u.uAmplitude.value = amplitude;
-    u.uWaveScale.value = waveScale;
-    u.uWaveRatio.value = waveRatio;
-    u.uSwell.value = swell;
-    u.uTurbulence.value = turbulence;
-    u.uTilt.value = tilt;
-    u.uZoom.value = zoom;
-    u.uHeight.value = height;
-    u.uFogDepth.value = fogDepth;
-    u.uSteps.value = detailToSteps(detail);
-    u.uBrightness.value = brightness;
-    u.uOpacity.value = opacity;
-    u.uGrain.value = grain ? 1.0 : 0.0;
-    u.uGrainIntensity.value = grainIntensity;
-    u.uParallax.value = parallaxStrength;
-    u.uEnableMouse.value = mouseInteraction;
-    const hc = u.uHorizonColor.value as Float32Array;
-    const wc = u.uWaveColor.value as Float32Array;
-    const cc = u.uCrestColor.value as Float32Array;
-    const h = hexToRgb(horizonColor);
-    const w = hexToRgb(waveColor);
-    const cr = hexToRgb(crestColor);
-    hc[0] = h[0];
-    hc[1] = h[1];
-    hc[2] = h[2];
-    wc[0] = w[0];
-    wc[1] = w[1];
-    wc[2] = w[2];
-    cc[0] = cr[0];
-    cc[1] = cr[1];
-    cc[2] = cr[2];
-  }, [
-    horizonColor,
-    waveColor,
-    crestColor,
-    speed,
-    amplitude,
-    waveScale,
-    waveRatio,
-    swell,
-    turbulence,
-    tilt,
-    zoom,
-    height,
-    fogDepth,
-    detail,
-    brightness,
-    opacity,
-    grain,
-    grainIntensity,
-    mouseInteraction,
-    parallaxStrength
-  ]);
-
-  return <div ref={containerRef} className={`relative h-full w-full overflow-hidden ${className}`.trim()} />;
-};
-
-export default GradientWaves;
+  return <div ref={containerRef} className="relative h-full w-full overflow-hidden" />;
+}

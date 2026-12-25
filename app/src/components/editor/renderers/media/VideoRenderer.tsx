@@ -86,9 +86,9 @@ export function VideoRenderer({ filePath }: VideoRendererProps) {
     const el = videoContainerRef.current;
     if (!el) return;
     if (!document.fullscreenElement) {
-      el.requestFullscreen().then(() => setIsVideoFullscreen(true)).catch(() => {});
+      el.requestFullscreen().catch((error) => console.warn("Failed to enter fullscreen:", error));
     } else {
-      document.exitFullscreen().then(() => setIsVideoFullscreen(false)).catch(() => {});
+      document.exitFullscreen().catch((error) => console.warn("Failed to leave fullscreen:", error));
     }
   }, []);
 
@@ -160,18 +160,18 @@ export function VideoRenderer({ filePath }: VideoRendererProps) {
               <input type="range" min={0} max={Math.max(videoDuration || 0, 0.01)} step={0.1} value={videoTime} onChange={handleSeek} className="flex-1 h-1 appearance-none rounded-full cursor-pointer bg-white/20 accent-primary [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary" />
             </div>
             <div className="flex items-center gap-3 text-white/90">
-              <button onClick={togglePlay} className="p-1 rounded hover:bg-white/10 transition-colors">
+              <button title={isPlaying ? "Pause" : "Play"} onClick={togglePlay} className="p-1 rounded hover:bg-white/10 transition-colors">
                 {isPlaying ? <Pause size={16} /> : <Play size={16} />}
               </button>
               <span className="text-xs tabular-nums font-mono min-w-[80px]">{formatVideoTime(videoTime)} / {formatVideoTime(videoDuration)}</span>
               <div className="flex items-center gap-1.5 ml-1">
-                <button onClick={toggleMute} className="p-1 rounded hover:bg-white/10 transition-colors">
+                <button title={isMuted ? "Unmute" : "Mute"} onClick={toggleMute} className="p-1 rounded hover:bg-white/10 transition-colors">
                   {isMuted || videoVolume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
                 </button>
                 <input type="range" min={0} max={1} step={0.05} value={isMuted ? 0 : videoVolume} onChange={handleVolumeChange} className="w-16 h-1 appearance-none rounded-full cursor-pointer bg-white/20 accent-white [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white" />
               </div>
               <div className="flex-1" />
-              <button onClick={toggleVideoFullscreen} className="p-1 rounded hover:bg-white/10 transition-colors">
+              <button title={isVideoFullscreen ? "Exit full screen" : "Full screen"} onClick={toggleVideoFullscreen} className="p-1 rounded hover:bg-white/10 transition-colors">
                 {isVideoFullscreen ? <ExitFullscreen size={15} /> : <EnterFullscreen size={15} />}
               </button>
             </div>

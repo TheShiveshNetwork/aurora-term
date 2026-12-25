@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import { useMemo } from "react";
 import { getRendererType, RendererType } from "../fileRendererFactory";
 import { ImageRenderer } from "./ImageRenderer";
 import { VideoRenderer } from "./VideoRenderer";

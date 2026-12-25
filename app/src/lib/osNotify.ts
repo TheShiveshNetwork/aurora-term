@@ -28,7 +28,7 @@ async function ensurePermission(): Promise<boolean> {
 }
 
 /**
- * Fire an OS-level (Tauri) notification. Best-effort only — never throws.
+ * Fire an OS-level (Tauri) notification. Best-effort only - never throws.
  * Fires regardless of window focus so the user always receives the OS
  * notification alongside the in-app toast.
  */

@@ -257,6 +257,12 @@ body {
   width: 2px !important;
 }
 
+#aurora-tab-bar[data-drop-target] {
+  background: rgba(79, 140, 255, 0.08);
+  outline: 1px dashed rgba(79, 140, 255, 0.3);
+  outline-offset: -1px;
+}
+
 #aurora-tab-bar::-webkit-scrollbar-thumb {
   background: transparent !important;
   border-radius: 99px;
@@ -746,4 +752,26 @@ body {
   text-underline-offset: 2px;
   text-decoration-color: var(--color-primary, #7c93ff);
   cursor: pointer;
+}
+
+/* The changing phrase on the start screen of the agent. */
+.warp-text {
+  display: inline-block;
+  transition: transform 0.15s cubic-bezier(0.25, 1, 0.5, 1), opacity 0.12s linear, filter 0.12s linear;
+}
+.warp-exit {
+  transform: translateY(-24px) scaleY(1.6);
+  filter: blur(6px);
+  opacity: 0;
+}
+.warp-enter {
+  transform: translateY(24px) scaleY(1.6);
+  filter: blur(6px);
+  opacity: 0;
+}
+
+.setting-flash {
+  outline: 2px solid rgba(79, 140, 255, 0.4);
+  outline-offset: -2px;
+  border-radius: 8px;
 }

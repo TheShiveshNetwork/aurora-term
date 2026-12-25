@@ -1,5 +1,6 @@
 import React from "react";
 import { notifyError } from "../../lib/notify";
+import { errorMessage } from "../../lib/errors";
 
 interface Props {
   children: React.ReactNode;
@@ -17,12 +18,12 @@ export class ErrorBoundary extends React.Component<Props, State> {
   }
 
   static getDerivedStateFromError(error: unknown): State {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     return { hasError: true, message };
   }
 
   componentDidCatch(error: unknown) {
-    notifyError(error instanceof Error ? error : String(error));
+    notifyError(error);
   }
 
   render() {

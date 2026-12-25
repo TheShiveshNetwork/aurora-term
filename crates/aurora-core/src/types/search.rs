@@ -1,6 +1,8 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One match within a line. Every offset counts UTF-16 code units, because the
+/// frontend slices JavaScript strings with them.
+#[derive(Debug, Clone, Serialize)]
 pub struct FileSearchMatch {
     pub path: String,
     pub line_number: usize,
@@ -10,7 +12,7 @@ pub struct FileSearchMatch {
     pub match_end: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SearchResult {
     pub path: String,
     pub matches: Vec<FileSearchMatch>,

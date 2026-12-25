@@ -1,70 +1,91 @@
 import type { Transport } from "@codemirror/lsp-client";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  ensureLspListener,
-  handleServerClosed,
-  registerLspHandler,
-  unregisterLspHandler,
-} from "./client";
+import { handleServerClosed, registerLspHandler, unregisterLspHandler } from "./client";
 
-// Bridges a CodeMirror LSP `Transport` to the Rust LSP manager over Tauri IPC.
-// Outgoing messages are forwarded with `lsp_send`; the Rust side frames them
-// with Content-Length headers and writes to the server's stdin. Incoming server
-// messages arrive over a single `lsp-message` channel (the frontend cannot use a
-// per-server channel because `server_key` contains `|` and path separators,
-// which are illegal in Tauri event names) and are routed to this transport's
-// handler by `server_key`.
-//
-// `didChange` is debounced (~250ms) so heavier servers (rust-analyzer,
-// tsserver, clangd) don't redo expensive analysis on every keystroke. Sync is
-// full-document, so coalescing to the latest version is safe.
-//
-// When `lsp_send` fails (the server process is gone — crashed, killed, or
-// restarted mid-session), the frontend is told the server closed immediately
-// instead of silently dropping the message. That tears down the stale client so
-// it can reconnect fresh against the backend's relaunched process; without it a
-// dead lsp_send would leave the client hanging on a broken pipe indefinitely
-// (the reported "LSPs stop working after updating a few files" symptom).
+// Heavy servers would otherwise repeat an expensive analysis on every keystroke.
+const CHANGE_DELAY_MS = 250;
+
+interface ContentChange {
+  range?: unknown;
+  text: string;
+}
+
+interface DidChangeMessage {
+  method: "textDocument/didChange";
+  params: {
+    textDocument: { uri: string; version: number };
+    contentChanges: ContentChange[];
+  };
+}
+
+function isDidChange(message: unknown): message is DidChangeMessage {
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    "method" in message &&
+    message.method === "textDocument/didChange"
+  );
+}
+
+// Servers apply the changes in a message one after another, so the changes of
+// two messages can be joined. None may be dropped: most are only a fragment of
+// the document.
+function join(earlier: DidChangeMessage, later: DidChangeMessage): DidChangeMessage {
+  const contentChanges = [...earlier.params.contentChanges, ...later.params.contentChanges];
+  return { ...later, params: { ...later.params, contentChanges } };
+}
+
+/** Connects a CodeMirror LSP client to a server that the backend runs. */
 export function tauriTransport(serverKey: string): Transport {
-  let currentHandler: ((value: string) => void) | null = null;
-  const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingChanges = new Map<string, DidChangeMessage>();
+  let changeTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastSend: Promise<void> = Promise.resolve();
+  let closed = false;
 
-  const flush = (message: string) => {
-    invoke("lsp_send", { serverKey, message }).catch(() => {
-      console.warn(`[LSP] send failed for ${serverKey}; dropping client`);
-      handleServerClosed(serverKey);
+  // One at a time, because concurrent commands may overtake each other.
+  const deliver = (message: string) => {
+    lastSend = lastSend.then(async () => {
+      if (closed) return;
+      try {
+        await invoke("lsp_send", { serverKey, message });
+      } catch (error) {
+        console.warn(`[LSP] send failed for ${serverKey}`, error);
+        handleServerClosed(serverKey);
+      }
     });
   };
 
+  const deliverChanges = () => {
+    clearTimeout(changeTimer);
+    changeTimer = undefined;
+    for (const change of pendingChanges.values()) deliver(JSON.stringify(change));
+    pendingChanges.clear();
+  };
+
   return {
-    send(message: string) {
-      const isChange = /"method"\s*:\s*"textDocument\/didChange"/.test(message);
-      if (!isChange) {
-        flush(message);
+    send(message) {
+      const parsed: unknown = JSON.parse(message);
+      if (!isDidChange(parsed)) {
+        // A request refers to positions in the current document.
+        deliverChanges();
+        deliver(message);
         return;
       }
-      const uriMatch = /"uri"\s*:\s*"([^"]+)"/.exec(message);
-      const key = uriMatch ? uriMatch[1] : "";
-      const existing = debounceTimers.get(key);
-      if (existing) clearTimeout(existing);
-      debounceTimers.set(
-        key,
-        setTimeout(() => {
-          debounceTimers.delete(key);
-          flush(message);
-        }, 250),
-      );
+      const { uri } = parsed.params.textDocument;
+      const earlier = pendingChanges.get(uri);
+      pendingChanges.set(uri, earlier ? join(earlier, parsed) : parsed);
+      changeTimer ??= setTimeout(deliverChanges, CHANGE_DELAY_MS);
     },
-    subscribe(handler: (value: string) => void) {
-      ensureLspListener();
-      currentHandler = handler;
+    subscribe(handler) {
+      closed = false;
       registerLspHandler(serverKey, handler);
     },
-    unsubscribe() {
-      for (const t of debounceTimers.values()) clearTimeout(t);
-      debounceTimers.clear();
-      if (currentHandler) unregisterLspHandler(serverKey, currentHandler);
-      currentHandler = null;
+    unsubscribe(handler) {
+      closed = true;
+      clearTimeout(changeTimer);
+      changeTimer = undefined;
+      pendingChanges.clear();
+      unregisterLspHandler(serverKey, handler);
     },
   };
 }

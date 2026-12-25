@@ -1,120 +1,100 @@
-import type { LSPClient, LSPPlugin } from "@codemirror/lsp-client";
-import { EditorView } from "@codemirror/view";
+import type { LSPPlugin } from "@codemirror/lsp-client";
+import type { EditorView } from "@codemirror/view";
+import { notifyError, notifyInfo } from "../../lib/notify";
+import { type CodeActionResult, type Command, toFileEdits, type WorkspaceEdit } from "./protocol";
 
-interface CodeActionItem {
-  title: string;
-  kind?: string;
-  edit?: any;
-  command?: { command: string; title?: string; arguments?: any[] };
-  isPreferred?: boolean;
-}
+type CodeAction = NonNullable<CodeActionResult>[number];
 
-export async function runCodeActions(
-  view: EditorView,
-  client: LSPClient,
-  plugin: LSPPlugin,
-  only?: string[],
-): Promise<void> {
-  const uri = plugin.uri;
-  const sel = view.state.selection.main;
-  const range = {
-    start: plugin.toPosition(sel.from),
-    end: plugin.toPosition(sel.to),
-  };
+const MARGIN = 8;
 
-  client.sync();
-
-  const result = await client.request("textDocument/codeAction", {
-    textDocument: { uri },
-    range,
+/** Lets the user choose from what the server offers for the selection. */
+export async function runCodeActions(view: EditorView, plugin: LSPPlugin, only?: string[]) {
+  const { from, to } = view.state.selection.main;
+  plugin.client.sync();
+  const actions = await plugin.client.request<object, CodeActionResult>("textDocument/codeAction", {
+    textDocument: { uri: plugin.uri },
+    range: { start: plugin.toPosition(from), end: plugin.toPosition(to) },
     context: { diagnostics: [], only },
   });
-
-  const actions: CodeActionItem[] = Array.isArray(result) ? (result as CodeActionItem[]) : [];
-  if (!actions.length) return;
-
-  showCodeActionMenu(view, actions, (item) => applyCodeAction(view, client, plugin, item));
+  if (!actions?.length) {
+    notifyInfo("No code actions available here.");
+    return;
+  }
+  showMenu(view, actions, (action) => applyAction(view, plugin, action).catch(notifyError));
 }
 
-function applyCodeAction(view: EditorView, client: LSPClient, plugin: LSPPlugin, item: CodeActionItem): void {
-  if (item.edit) applyWorkspaceEdit(view, plugin, item.edit);
-
-  const cmd = item.command;
-  if (cmd && cmd.command) {
-    client
-      .request("workspace/executeCommand", { command: cmd.command, arguments: cmd.arguments ?? [] })
-      .catch((err) => console.error("workspace/executeCommand failed:", err));
+async function applyAction(view: EditorView, plugin: LSPPlugin, action: CodeAction) {
+  if (typeof action.command === "string") {
+    await execute(plugin, action as Command);
+    return;
   }
+  const { edit, command } = action as Exclude<CodeAction, Command>;
+  if (edit) applyEdit(view, plugin, edit);
+  if (command) await execute(plugin, command);
 }
 
-function applyWorkspaceEdit(view: EditorView, plugin: LSPPlugin, edit: any): void {
-  const uri = plugin.uri;
-  const changes: { from: number; to: number; insert: string }[] = [];
+async function execute(plugin: LSPPlugin, { command, arguments: args = [] }: Command) {
+  plugin.client.sync();
+  await plugin.client.request("workspace/executeCommand", { command, arguments: args });
+}
 
-  const collect = (targetUri: string, edits: any[]) => {
-    if (targetUri !== uri) {
-      console.warn("Skipping workspace edit for non-active file:", targetUri);
-      return;
-    }
-    for (const te of edits) {
-      const from = plugin.fromPosition(te.range.start);
-      const to = plugin.fromPosition(te.range.end);
-      changes.push({ from, to, insert: te.newText });
-    }
-  };
-
-  if (edit.changes) {
-    for (const u of Object.keys(edit.changes)) collect(u, edit.changes[u]);
-  }
-  if (edit.documentChanges) {
-    for (const dc of edit.documentChanges) {
-      if (dc.textDocument && dc.edits) collect(dc.textDocument.uri, dc.edits);
-    }
-  }
-
-  if (changes.length) {
-    view.dispatch({ changes });
+function applyEdit(view: EditorView, plugin: LSPPlugin, edit: WorkspaceEdit) {
+  const files = toFileEdits(edit);
+  const changes = files
+    .filter(({ uri }) => uri === plugin.uri)
+    .flatMap(({ edits }) => edits)
+    .map(({ range, newText }) => ({
+      from: plugin.fromPosition(range.start),
+      to: plugin.fromPosition(range.end),
+      insert: newText,
+    }));
+  if (changes.length > 0) view.dispatch({ changes });
+  if (files.some(({ uri }) => uri !== plugin.uri)) {
+    notifyInfo("Only this file was changed. The action also has changes for other files.");
   }
 }
 
-function showCodeActionMenu(
-  view: EditorView,
-  actions: CodeActionItem[],
-  onPick: (item: CodeActionItem) => void,
-): void {
-  const coords = view.coordsAtPos(view.state.selection.main.head);
-  if (!coords) return;
+function showMenu(view: EditorView, actions: CodeAction[], onPick: (action: CodeAction) => void) {
+  const cursor = view.coordsAtPos(view.state.selection.main.head);
+  if (!cursor) return;
 
+  const listeners = new AbortController();
   const menu = document.createElement("div");
   menu.className = "cm-code-action-menu";
-
-  for (const item of actions) {
-    const btn = document.createElement("button");
-    btn.className = "cm-code-action-item";
-    btn.textContent = item.title;
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      cleanup();
-      onPick(item);
-    });
-    menu.appendChild(btn);
-  }
-
   menu.style.position = "fixed";
-  document.body.appendChild(menu);
-
-  const rect = menu.getBoundingClientRect();
-  const left = Math.min(coords.left, window.innerWidth - rect.width - 8);
-  menu.style.left = `${Math.max(4, left)}px`;
-  menu.style.top = `${coords.bottom + 4}px`;
-
-  const onDown = (e: MouseEvent) => {
-    if (!menu.contains(e.target as Node)) cleanup();
-  };
-  const cleanup = () => {
-    if (menu.parentNode) menu.parentNode.removeChild(menu);
-    window.removeEventListener("mousedown", onDown, true);
+  const close = () => {
+    listeners.abort();
+    menu.remove();
   };
 
-  setTimeout(() => window.addEventListener("mousedown", onDown, true), 0);
+  for (const action of actions) {
+    const button = document.createElement("button");
+    button.className = "cm-code-action-item";
+    button.textContent = action.title;
+    button.addEventListener("click", () => {
+      close();
+      onPick(action);
+    });
+    menu.append(button);
+  }
+  document.body.append(menu);
+  const { width } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(MARGIN, Math.min(cursor.left, window.innerWidth - width - MARGIN))}px`;
+  menu.style.top = `${cursor.bottom + 4}px`;
+
+  const options = { capture: true, signal: listeners.signal };
+  window.addEventListener(
+    "mousedown",
+    (event) => {
+      if (!menu.contains(event.target as Node)) close();
+    },
+    options,
+  );
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape") close();
+    },
+    options,
+  );
 }

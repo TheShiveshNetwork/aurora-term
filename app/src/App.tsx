@@ -3,9 +3,7 @@ import SettingsPage from "./components/settings/SettingsPage";
 import GitViewPage from "./views/GitViewPage";
 
 export default function App() {
-  const params = new URLSearchParams(
-    typeof window !== "undefined" ? window.location.search : ""
-  );
+  const params = new URLSearchParams(window.location.search);
 
   if (params.has("settings")) {
     return <SettingsPage />;
@@ -17,4 +15,3 @@ export default function App() {
 
   return <AppShellView />;
 }
-

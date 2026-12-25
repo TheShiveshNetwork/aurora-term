@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { Container } from "../ui";
 import {
   Check,
-  Github,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -33,24 +32,19 @@ function TerminalDemo() {
   useEffect(() => {
     setTyped("");
 
-    let index = 0;
-
+    let length = 0;
+    let next: number | undefined;
     const typing = window.setInterval(() => {
-      if (index >= current.command.length) {
-        window.clearInterval(typing);
-
-        const next = window.setTimeout(() => {
-          setCommandIndex((value) => (value + 1) % commands.length);
-        }, 1800);
-
-        return () => window.clearTimeout(next);
-      }
-
-      setTyped(current.command.slice(0, index + 1));
-      index++;
+      length++;
+      setTyped(current.command.slice(0, length));
+      if (length < current.command.length) return;
+      window.clearInterval(typing);
+      next = window.setTimeout(() => setCommandIndex((value) => (value + 1) % commands.length), 1800);
     }, 70);
-
-    return () => window.clearInterval(typing);
+    return () => {
+      window.clearInterval(typing);
+      window.clearTimeout(next);
+    };
   }, [commandIndex]);
 
   return (

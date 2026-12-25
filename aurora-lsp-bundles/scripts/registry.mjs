@@ -12,7 +12,7 @@
  * @property {string} id
  * @property {string} [version]         Optional pin. When omitted the build resolves the latest upstream version.
  * @property {Ecosystem} eco
- * @property {string} entry_relative     Path of the executable inside the bundle (upstream layout).
+ * @property {string} entry_relative     Path of the executable inside the bundle (upstream layout). `{version}` is substituted.
  * @property {string[]} args             Args passed before the server's own protocol args.
  * @property {string} [package]          npm package (npm)
  * @property {string[]} [extra]          Extra npm packages installed alongside (npm)
@@ -45,10 +45,10 @@ export const REGISTRY = [
   { id: "rust", eco: "github", repo: "rust-lang/rust-analyzer", asset: "rust-analyzer-{target}", entry_relative: "rust-analyzer", args: [] },
   { id: "c", eco: "github", repo: "clangd/clangd", asset: "clangd-{target}.zip",
     assets: { "win-x64": "clangd-windows-{version}.zip", "linux-x64": "clangd-linux-{version}.zip", "darwin-x64": "clangd-mac-{version}.zip", "darwin-arm64": "clangd-mac-{version}.zip" },
-    entry_relative: "clangd", args: [] },
+    entry_relative: "clangd_{version}/bin/clangd", args: [] },
   { id: "cpp", eco: "github", repo: "clangd/clangd", asset: "clangd-{target}.zip",
     assets: { "win-x64": "clangd-windows-{version}.zip", "linux-x64": "clangd-linux-{version}.zip", "darwin-x64": "clangd-mac-{version}.zip", "darwin-arm64": "clangd-mac-{version}.zip" },
-    entry_relative: "clangd", args: [] },
+    entry_relative: "clangd_{version}/bin/clangd", args: [] },
   { id: "java", eco: "github", repo: "eclipse-jdtls/eclipse.jdt.ls", asset: "jdt-language-server-{version}.tar.gz", entry_relative: "bin/jdtls", args: [] },
   { id: "csharp", eco: "github", repo: "OmniSharp/omnisharp-roslyn", asset: "omnisharp-{target}.zip",
     assets: { "win-x64": "omnisharp-win-x64-net6.0.zip", "linux-x64": "omnisharp-linux-x64-net6.0.zip", "darwin-x64": "omnisharp-osx-x64-net6.0.zip", "darwin-arm64": "omnisharp-osx-arm64-net6.0.zip" },
@@ -58,7 +58,7 @@ export const REGISTRY = [
     entry_relative: "bin/lua-language-server", args: [] },
   { id: "kotlin", eco: "github", repo: "fwcd/kotlin-language-server", asset: "server.zip",
     assets: { "win-x64": "server.zip", "linux-x64": "server.zip", "darwin-x64": "server.zip", "darwin-arm64": "server.zip" },
-    entry_relative: "bin/kotlin-language-server", args: [] },
+    entry_relative: "server/bin/kotlin-language-server", args: [] },
   { id: "toml", eco: "github", repo: "tamasfe/taplo", asset: "taplo-{target}.gz",
     assets: { "win-x64": "taplo-windows-x86_64.gz", "linux-x64": "taplo-linux-x86_64.gz", "darwin-x64": "taplo-darwin-x86_64.gz", "darwin-arm64": "taplo-darwin-aarch64.gz" },
     entry_relative: "taplo", args: ["lsp", "stdio"] },

@@ -36,10 +36,6 @@ export interface AgentSessionRecord {
   updatedAt: number;
 }
 
-export interface AgentSessionListItem extends AgentSessionRecord {
-  preview: string | null;
-}
-
 export interface AgentMessageRecord {
   id: string;
   sessionId: string;
@@ -50,7 +46,7 @@ export interface AgentMessageRecord {
   createdAt: number;
 }
 
-export interface AgentSessionRestored extends AgentSessionListItem {
+export interface AgentSessionRestored extends AgentSessionRecord {
   messages: AgentMessageRecord[];
 }
 
@@ -72,12 +68,6 @@ export interface AgentSessionPatch {
   model?: string;
   status?: string;
   state?: string;
-}
-
-export interface AgentStorageStats {
-  sessions: number;
-  projects: number;
-  bytes: number;
 }
 
 export interface AgentPruneReport {

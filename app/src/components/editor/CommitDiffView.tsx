@@ -1,146 +1,62 @@
-import { useMemo, useEffect, useRef, useState } from "react";
-import { basicSetup, EditorView } from "codemirror";
-import { EditorState, Compartment } from "@codemirror/state";
-import type { Extension, Range } from "@codemirror/state";
-import { EditorView as EditorViewClass, ViewPlugin, Decoration, lineNumbers } from "@codemirror/view";
-import type { DecorationSet, ViewUpdate } from "@codemirror/view";
-import { useSettingsStore } from "../../stores/useSettingsStore";
-import { getEditorTheme, createThemeCompartment, READONLY_EDITOR_THEME } from "./editorThemes";
-import { createMinimapExtension } from "./minimapExtension";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { EditorState, type Extension, type Range } from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  lineNumbers,
+  ViewPlugin,
+  type ViewUpdate,
+} from "@codemirror/view";
+import { layoutDiff } from "../../lib/diffLayout";
+import { readOnlySetup } from "./compareSetup";
 import { PathBreadcrumb } from "./PathBreadcrumb";
+import { useAppearance } from "./slots";
 
-const STYLE_ID = "aurora-commit-diff-style";
-if (typeof document !== "undefined" && !document.getElementById(STYLE_ID)) {
-  const s = document.createElement("style");
-  s.id = STYLE_ID;
-  s.textContent = `
-    .aurora-diff-add  { background: rgba(80, 227, 194, 0.10); display: block; }
-    .aurora-diff-del  { background: rgba(255,  70,  70, 0.09); display: block; }
-    .aurora-diff-hdr  { background: rgba( 79, 140, 255, 0.08); display: block; color: rgba(79,140,255,0.7); }
-    .aurora-collapsed { cursor: pointer; background: rgba(255,255,255,0.02); display: block; }
-    .aurora-collapsed:hover { background: rgba(79, 140, 255, 0.06); }
-    .cm-gutters       { background: transparent !important; }
-    .cm-activeLineGutter { background: transparent !important; }
-    .cm-activeLine    { background: rgba(255,255,255,0.022) !important; }
-    .cm-minimap       { border-left: 1px solid rgba(232,234,240,0.05) !important; opacity: 0.72; }
-    .cm-minimap-overlay { background: rgba(232,234,240,0.07) !important; border: 1px solid rgba(232,234,240,0.13) !important; }
-  `;
-  document.head.appendChild(s);
+const LINE_CLASSES: Record<string, string> = {
+  "+": "aurora-diff-add",
+  "-": "aurora-diff-del",
+  "@": "aurora-diff-hdr",
+  "…": "aurora-collapsed",
+};
+
+function colorVisibleLines(view: EditorView): DecorationSet {
+  const ranges: Range<Decoration>[] = [];
+  for (const { from, to } of view.visibleRanges) {
+    for (let position = from; position <= to; ) {
+      const line = view.state.doc.lineAt(position);
+      const className = LINE_CLASSES[line.text.charAt(0)];
+      if (className) ranges.push(Decoration.line({ class: className }).range(line.from));
+      position = line.to + 1;
+    }
+  }
+  return Decoration.set(ranges, true);
 }
 
+const lineColors = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
 
-
-type DiffBlock = { kind: "hdr"; lines: string[] } | { kind: "ctx"; lines: string[] } | { kind: "chg"; lines: string[] };
-
-function parseDiffBlocks(diff: string): DiffBlock[] {
-  const lines: string[] = [];
-  for (const l of diff.split("\n")) {
-    const t = l.replace(/\r$/, "");
-    if (t.length > 0) lines.push(t);
-  }
-
-  const blocks: DiffBlock[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const c = lines[i][0];
-    if (c === "@") {
-      const hdr: string[] = [];
-      while (i < lines.length && lines[i][0] === "@") {
-        hdr.push(lines[i]); i++;
-      }
-      blocks.push({ kind: "hdr", lines: hdr });
-    } else if (c === " " || c === "") {
-      const ctx: string[] = [];
-      while (i < lines.length && (lines[i][0] === " " || lines[i] === "")) {
-        ctx.push(lines[i]); i++;
-      }
-      if (ctx.length > 0) blocks.push({ kind: "ctx", lines: ctx });
-    } else {
-      const chg: string[] = [];
-      while (i < lines.length && lines[i][0] !== " " && lines[i][0] !== "@" && lines[i] !== "") {
-        chg.push(lines[i]); i++;
-      }
-      if (chg.length > 0) blocks.push({ kind: "chg", lines: chg });
+    constructor(view: EditorView) {
+      this.decorations = colorVisibleLines(view);
     }
-  }
-  return blocks;
-}
 
-function computeFileLineNumbers(diff: string): number[] {
-  const lines = diff.split("\n");
-  const nums: number[] = [];
-  let oldLine = 0;
-  let newLine = 0;
-
-  for (const line of lines) {
-    const t = line.replace(/\r$/, "");
-    if (t.startsWith("@@")) {
-      const om = t.match(/-(\d+)/);
-      const nm = t.match(/\+(\d+)/);
-      if (om) oldLine = Number(om[1]);
-      if (nm) newLine = Number(nm[1]);
-      nums.push(0);
-    } else if (t.startsWith("+")) {
-      nums.push(newLine++);
-    } else if (t.startsWith("-")) {
-      nums.push(oldLine++);
-    } else if (t.startsWith(" ")) {
-      nums.push(newLine++);
-      oldLine++;
-    } else if (t.startsWith("…")) {
-      nums.push(0);
-    } else {
-      nums.push(0);
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.viewportChanged) this.decorations = colorVisibleLines(update.view);
     }
-  }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
 
-  return nums;
-}
-
-function buildCollapsedText(blocks: DiffBlock[], expanded: Set<number>): { text: string; lineToBlock: number[]; fileLineNums: number[] } {
-  const out: string[] = [];
-  const lineToBlock: number[] = [];
-  const fileLineNums: number[] = [];
-  let oldLine = 0;
-  let newLine = 0;
-
-  function flushLine(line: string) {
-    const c = line[0] ?? "";
-    if (c === "@") {
-      const om = line.match(/-(\d+)/);
-      const nm = line.match(/\+(\d+)/);
-      if (om) oldLine = Number(om[1]);
-      if (nm) newLine = Number(nm[1]);
-      fileLineNums.push(0);
-    } else if (c === "+") {
-      fileLineNums.push(newLine++);
-    } else if (c === "-") {
-      fileLineNums.push(oldLine++);
-    } else if (c === " ") {
-      fileLineNums.push(newLine++);
-      oldLine++;
-    } else {
-      fileLineNums.push(0);
-    }
-    out.push(line);
-  }
-
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i];
-    if (b.kind !== "ctx" || expanded.has(i) || b.lines.length <= 3) {
-      for (let j = 0; j < b.lines.length; j++) {
-        lineToBlock.push(-1);
-        flushLine(b.lines[j]);
-      }
-    } else {
-      out.push(`… ${b.lines.length} unchanged lines …`);
-      lineToBlock.push(i);
-      fileLineNums.push(0);
-      oldLine += b.lines.length;
-      newLine += b.lines.length;
-    }
-  }
-  return { text: out.join("\n"), lineToBlock, fileLineNums };
+interface CommitDiffViewProps {
+  /** In the unified format of git. */
+  diff: string;
+  commitHash: string;
+  filePath?: string;
+  showBreadcrumb?: boolean;
+  /** Hides long unchanged parts until they are clicked. */
+  collapsible?: boolean;
+  onOpenFile?: (filePath: string) => void;
 }
 
 export function CommitDiffView({
@@ -150,188 +66,59 @@ export function CommitDiffView({
   showBreadcrumb = true,
   collapsible = false,
   onOpenFile,
-}: {
-  diff: string;
-  commitHash: string;
-  filePath?: string;
-  showBreadcrumb?: boolean;
-  collapsible?: boolean;
-  onOpenFile?: (filePath: string) => void;
-}) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const viewRef = useRef<EditorView | null>(null);
-  const themeCompartmentRef = useRef<Compartment>(createThemeCompartment());
-  const wordWrapCompartmentRef = useRef<Compartment>(new Compartment());
-  const editorTheme = useSettingsStore((s) => s.editorTheme);
-  const wordWrap = useSettingsStore((s) => s.wordWrap);
-  const lineToBlockRef = useRef<number[]>([]);
-  const fileLineNumsRef = useRef<number[]>([]);
-
+}: CommitDiffViewProps) {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const [views, setViews] = useState<EditorView[]>([]);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const lines = useMemo(() => layoutDiff(diff, collapsible ? expanded : undefined), [diff, collapsible, expanded]);
+  useAppearance(views);
 
-  const blocks = useMemo(() => (collapsible ? parseDiffBlocks(diff) : []), [collapsible, diff]);
-
-  const collapsedText = useMemo(() => {
-    if (!collapsible) {
-      fileLineNumsRef.current = computeFileLineNumbers(diff);
-      return diff;
-    }
-    const { text, lineToBlock, fileLineNums } = buildCollapsedText(blocks, expanded);
-    lineToBlockRef.current = lineToBlock;
-    fileLineNumsRef.current = fileLineNums;
-    return text;
-  }, [collapsible, blocks, expanded, diff]);
-
-
-
-  const collapsibleRef = useRef(collapsible);
-  collapsibleRef.current = collapsible;
-
-
+  useEffect(() => setExpanded(new Set()), [diff]);
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    viewRef.current?.destroy();
-    viewRef.current = null;
-    let cancelled = false;
+    if (!mountRef.current) return;
 
-    const diffLinePlugin = ViewPlugin.fromClass(
-      class {
-        decorations: DecorationSet;
-
-        constructor(view: EditorView) {
-          this.decorations = this.build(view);
-        }
-
-        update(u: ViewUpdate) {
-          if (u.docChanged || u.viewportChanged) {
-            this.decorations = this.build(u.view);
-          }
-        }
-
-        build(view: EditorView): DecorationSet {
-          const ranges: Range<Decoration>[] = [];
-
-          for (const { from, to } of view.visibleRanges) {
-            let pos = from;
-            while (pos <= to) {
-              const line = view.state.doc.lineAt(pos);
-              const first = line.text[0];
-
-              if (first === "+") {
-                ranges.push(Decoration.line({ class: "aurora-diff-add" }).range(line.from));
-              } else if (first === "-") {
-                ranges.push(Decoration.line({ class: "aurora-diff-del" }).range(line.from));
-              } else if (first === "@") {
-                ranges.push(Decoration.line({ class: "aurora-diff-hdr" }).range(line.from));
-              } else if (first === "…") {
-                ranges.push(Decoration.line({ class: "aurora-collapsed" }).range(line.from));
-              }
-
-              pos = line.to + 1;
-            }
-          }
-
-          return Decoration.set(ranges, true);
-        }
-      },
-      { decorations: (v) => v.decorations }
-    );
-
-    const customLineNumbers = lineNumbers({
-      formatNumber: (n: number) => {
-        const v = fileLineNumsRef.current[n - 1];
-        return v > 0 ? String(v) : "";
-      },
-    });
-
-    const collapsedClickHandler = EditorViewClass.domEventHandlers({
-      mousedown: (event: MouseEvent, view: EditorView) => {
-        if (!collapsibleRef.current) return false;
-        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-        if (pos === null) return false;
-        const line = view.state.doc.lineAt(pos);
-        if (!line.text.startsWith("… ")) return false;
-        const lineNr = line.number - 1;
-        const blockIdx = lineToBlockRef.current[lineNr];
-        if (blockIdx !== undefined && blockIdx >= 0) {
-          event.preventDefault();
-          setExpanded(prev => {
-            const next = new Set(prev);
-            if (next.has(blockIdx)) next.delete(blockIdx);
-            else next.add(blockIdx);
-            return next;
-          });
-          return true;
-        }
-        return false;
+    const expandOnClick: Extension = EditorView.domEventHandlers({
+      mousedown: (event, view) => {
+        const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+        if (position === null) return false;
+        const start = lines[view.state.doc.lineAt(position).number - 1]?.collapsed;
+        if (start === undefined) return false;
+        event.preventDefault();
+        setExpanded((previous) => new Set(previous).add(start));
+        return true;
       },
     });
 
     const view = new EditorView({
+      parent: mountRef.current,
       state: EditorState.create({
-        doc: collapsedText,
+        doc: lines.map((line) => line.text).join("\n"),
         extensions: [
-          basicSetup,
-          createMinimapExtension(true),
-          diffLinePlugin,
-          EditorViewClass.editable.of(false),
-          EditorState.readOnly.of(true),
-          READONLY_EDITOR_THEME,
-          customLineNumbers,
-          collapsedClickHandler,
-          themeCompartmentRef.current.of([]),
-          wordWrapCompartmentRef.current.of(wordWrap ? EditorViewClass.lineWrapping : []),
+          readOnlySetup,
+          lineColors,
+          lineNumbers({ formatNumber: (number) => String(lines[number - 1]?.fileLine ?? "") }),
+          expandOnClick,
         ],
       }),
-      parent: el,
     });
-    viewRef.current = view;
-
-    getEditorTheme(editorTheme).then(theme => {
-      if (viewRef.current === view) {
-        view.dispatch({ effects: themeCompartmentRef.current.reconfigure(theme) });
-      }
-    });
-
+    setViews([view]);
     return () => {
-      cancelled = true;
-      viewRef.current?.destroy();
-      viewRef.current = null;
+      view.destroy();
+      setViews([]);
     };
-  }, [collapsedText]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    getEditorTheme(editorTheme).then(theme => {
-      if (viewRef.current !== view) return;
-      view.dispatch({ effects: themeCompartmentRef.current.reconfigure(theme) });
-    });
-  }, [editorTheme]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    if (viewRef.current === view) {
-      view.dispatch({
-        effects: wordWrapCompartmentRef.current.reconfigure(wordWrap ? EditorViewClass.lineWrapping : [])
-      });
-    }
-  }, [wordWrap]);
+  }, [lines]);
 
   return (
-    <div className="h-full w-full flex flex-col" style={{ background: "var(--surface-container-low, #12131a)", minHeight: 0 }}>
-      {showBreadcrumb &&
+    <div className="h-full w-full min-h-0 flex flex-col bg-surface-container-low">
+      {showBreadcrumb && (
         <div className="py-2">
           <PathBreadcrumb filePath={filePath} commitHash={commitHash} onOpenFile={onOpenFile} />
         </div>
-      }
+      )}
       <div
-        ref={containerRef}
-        className="flex-1 overflow-hidden [&_.cm-editor]:h-full [&_.cm-scroller]:overflow-auto"
-        style={{ minHeight: 0 }}
+        ref={mountRef}
+        className="flex-1 min-h-0 overflow-hidden [&_.cm-editor]:h-full [&_.cm-scroller]:overflow-auto"
       />
     </div>
   );

@@ -1,47 +1,31 @@
-import { DEFAULT_KEYBINDINGS, getEffectiveKeybinding } from "../keybindings";
+import { DEFAULT_KEYBINDINGS, getEffectiveKeybinding, pressedKeybinding, type KeyLike } from "../keybindings";
 import { useSettingsStore } from "../../stores/useSettingsStore";
-
-export interface KeyLike {
-  key: string;
-  ctrlKey: boolean;
-  shiftKey: boolean;
-  altKey: boolean;
-  metaKey: boolean;
-}
 
 // Keyboard enhancement protocol the TUI negotiated. "legacy" means none was
 // requested, so a distinguishable modified key cannot be emitted (matches
 // xterm.js, which collapses modified Enter to \r).
 export type KbMode = "legacy" | "csi-u" | "kitty";
 
+function modifierBits(e: KeyLike): number {
+  return (e.shiftKey ? 1 : 0) + (e.altKey ? 2 : 0) + (e.ctrlKey ? 4 : 0) + (e.metaKey ? 8 : 0);
+}
+
 // CSI-u (fixterms / libtermkey / modifyOtherKeys DEC 1036). Modifier param is
 // 1 + sum of Shift(1) + Alt(2) + Ctrl(4) + Meta(8).
 function csiU(base: number, e: KeyLike): string {
-  let modifiers = 0;
-  if (e.shiftKey) modifiers += 1;
-  if (e.altKey) modifiers += 2;
-  if (e.ctrlKey) modifiers += 4;
-  if (e.metaKey) modifiers += 8;
-  return `\x1b[${base};${modifiers + 1}u`;
+  return `\x1b[${base};${modifierBits(e) + 1}u`;
 }
 
 // Kitty keyboard protocol (DEC 9001). Same modifier bits but WITHOUT the +1 and
 // prefixed with `<`.
 function kitty(base: number, e: KeyLike): string {
-  let modifiers = 0;
-  if (e.shiftKey) modifiers += 1;
-  if (e.altKey) modifiers += 2;
-  if (e.ctrlKey) modifiers += 4;
-  if (e.metaKey) modifiers += 8;
-  return `\x1b[<${base};${modifiers}u`;
+  return `\x1b[<${base};${modifierBits(e)}u`;
 }
 
-// Encode Enter for the PTY. Unmodified Enter is always a bare \r. Modified Enter
-// is encoded in whatever keyboard protocol the TUI negotiated so the app  receives a distinguishable key — a bare \r
-// would make Ctrl/Shift/Alt/Meta+Enter behave identically and appear "not
-// working". In legacy mode (no negotiation) we cannot distinguish and fall
-// back to \r, matching xterm.js behavior.
-export function modifiedEnterToPtyData(e: KeyLike, mode: KbMode): string {
+// Unmodified Enter is always a bare \r. Modified Enter is encoded in whatever
+// keyboard protocol the program negotiated, so that it can tell the keys apart.
+// Without a protocol there is no way to do so, and xterm.js sends \r as well.
+function modifiedEnterToPtyData(e: KeyLike, mode: KbMode): string {
   if (e.key !== "Enter") return "\r";
   if (!e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) return "\r";
   if (mode === "kitty") return kitty(13, e);
@@ -100,33 +84,11 @@ export function mapKeyToPtyData(e: KeyLike, kbMode: KbMode = "legacy"): string |
   return null;
 }
 
-function normalizeKeyCombination(combo: string): string {
-  return combo.toLowerCase().replace(/\s+/g, "").split("+").sort().join("+");
-}
-
-function pressedCombo(e: KeyLike): string {
-  const parts: string[] = [];
-  if (e.ctrlKey || e.metaKey) parts.push("ctrl");
-  if (e.shiftKey) parts.push("shift");
-  if (e.altKey) parts.push("alt");
-
-  let key = e.key.toLowerCase();
-  if (key === " ") key = "space";
-  else if (key === "arrowup") key = "up";
-  else if (key === "arrowdown") key = "down";
-  else if (key === "arrowleft") key = "left";
-  else if (key === "arrowright") key = "right";
-
-  parts.push(key);
-  return parts.sort().join("+");
-}
-
-export function isGlobalAppShortcut(e: KeyLike): boolean {
-  const pressed = pressedCombo(e);
+/** Shortcuts that work everywhere have to stay out of the terminal. */
+export function isGlobalAppShortcut(event: KeyLike): boolean {
+  const pressed = pressedKeybinding(event);
   const overrides = useSettingsStore.getState().keybindingOverrides;
-  return DEFAULT_KEYBINDINGS.some((kb) => {
-    if (kb.when !== "Global") return false;
-    const bindingKeys = getEffectiveKeybinding(kb.id, overrides);
-    return normalizeKeyCombination(bindingKeys) === pressed;
-  });
+  return DEFAULT_KEYBINDINGS.some(
+    (binding) => binding.when === "Global" && getEffectiveKeybinding(binding.id, overrides) === pressed,
+  );
 }

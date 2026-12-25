@@ -1,18 +1,13 @@
-import React, { useContext } from "react";
-import { SettingsContext, SectionTitle, FieldRow } from "./SettingsShared";
+import { useSettings, SectionTitle, FieldRow } from "./SettingsShared";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
 
 export default function WindowSettingsView() {
-  const context = useContext(SettingsContext);
-  if (!context) return null;
-  const { draft, updateDraft } = context;
+  const { draft, updateDraft } = useSettings();
 
   const sidebarCollapsed = draft.sidebarCollapsed;
   const showAiBar = draft.showAiBar;
   const chatInputOpen = draft.chatInputOpen;
-  const fileChatInputOpen = draft.fileChatInputOpen;
   const tabBarVisible = draft.tabBarVisible;
-  // const blurSidebar = draft.config.appearance.blur_sidebar;
   const showStatusbar = draft.config.appearance.show_statusbar;
 
   return (
@@ -42,12 +37,6 @@ export default function WindowSettingsView() {
           <ToggleSwitch checked={tabBarVisible} onChange={(v) => updateDraft(d => { d.tabBarVisible = v; })} />
         </FieldRow>
       </div>
-
-      {/* <div id="setting-blur-sidebar">
-        <FieldRow label="Blur Sidebar">
-          <ToggleSwitch checked={blurSidebar} onChange={(v) => updateDraft(d => { d.config.appearance.blur_sidebar = v; })} />
-        </FieldRow>
-      </div> */}
 
       <div id="setting-show-status-bar">
         <FieldRow label="Show Status Bar">

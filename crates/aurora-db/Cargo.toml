@@ -1,6 +1,6 @@
 # ══════════════════════════════════════════════════════════
 # crates/aurora-db/Cargo.toml
-# SQLite history + nucleo fuzzy search.
+# Agent chat history in SQLite.
 # No Tauri. No PTY. No network.
 # Full unit tests with in-memory SQLite (rusqlite ":memory:").
 # ══════════════════════════════════════════════════════════
@@ -9,12 +9,11 @@ name    = "aurora-db"
 version = "0.1.0"
 edition = "2021"
 
-[dev-dependencies]
-serde_json = { workspace = true }
-
 [dependencies]
 aurora-core = { workspace = true }
 rusqlite    = { workspace = true }
-nucleo      = { workspace = true }
-serde  = { workspace = true }
-chrono = { workspace = true }
+serde       = { workspace = true }
+chrono      = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

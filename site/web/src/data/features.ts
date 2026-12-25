@@ -7,7 +7,6 @@ import {
   GitGraph,
   ShieldCheck,
   Sparkles,
-  TerminalSquare,
 } from "lucide-react";
 
 export interface Feature {

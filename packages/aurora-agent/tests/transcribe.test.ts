@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { extensionFor, transcribeAudio } from '../src/agents/shared/transcribe';
+import { afterEach, describe, expect, it } from 'vitest';
+import { updateRuntimeSettings } from '../src/runtime-settings';
+import { extensionFor, transcribeAudio } from '../src/assist/transcribe';
 
 describe('extensionFor', () => {
   it('maps the container types MediaRecorder can emit', () => {
@@ -17,22 +18,18 @@ describe('extensionFor', () => {
 });
 
 describe('transcribeAudio', () => {
-  // No STT provider keys exist in the test environment, so this exercises the
-  // guard rather than any network call.
+  afterEach(() => updateRuntimeSettings({}));
+
   it('explains what is missing when no provider is configured', async () => {
-    const result = await transcribeAudio({ audioBase64: 'AAAA' });
-    expect(result.status).toBe('error');
-    expect(result.message).toMatch(/Groq or OpenAI API key/i);
+    updateRuntimeSettings({});
+    expect(await transcribeAudio({ audioBase64: 'AAAA' })).toEqual({
+      status: 'error',
+      message: expect.stringMatching(/Groq or OpenAI API key/),
+    });
   });
 
   it('rejects an empty recording instead of calling a provider', async () => {
-    const result = await transcribeAudio({ audioBase64: '' });
-    expect(result.status).toBe('error');
-  });
-
-  it('requires a goal-free request to still validate its payload', async () => {
-    const result = await transcribeAudio({ audioBase64: '   ', mimeType: 'audio/webm' });
-    expect(result.status).toBe('error');
-    expect(result.text).toBeUndefined();
+    updateRuntimeSettings({ GROQ_API_KEY: 'test' });
+    expect(await transcribeAudio({ audioBase64: '   ' })).toEqual({ status: 'error', message: 'No audio was captured.' });
   });
 });

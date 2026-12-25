@@ -1,103 +1,77 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
+import { state } from "../lib/ipc";
+import { isMainWindow } from "../lib/windows";
 import { useAppShellStore } from "../stores/useAppShellStore";
 import { useSessionStore } from "../stores/useSessionStore";
-import { state } from "../lib/ipc";
 
+const SAVE_DELAY_MS = 1000;
+
+/** Each part of the UI state with the command that saves it. */
+function saves(): Record<string, { value: unknown; save: () => Promise<void> }> {
+  const shell = useAppShellStore.getState();
+  const { tabs, activeTabId } = useSessionStore.getState();
+
+  const { sidebarCollapsed, tabBarVisible, showAiBar, chatInputOpen, fileChatInputOpen } = shell;
+  const { sectionVisibility, projectDir, cwdAbsolute } = shell;
+  const pinned = tabs.filter((tab) => tab.pinned).map((tab) => tab.id);
+  const openTabs = tabs.map((tab) => ({
+    id: tab.id,
+    tab_type: tab.type,
+    title: tab.name,
+    cwd: tab.cwd ?? "",
+    pinned: tab.pinned ?? false,
+    file_path: tab.filePath ?? null,
+    shell: tab.shell ?? null,
+  }));
+
+  return {
+    layout: {
+      value: [sidebarCollapsed, tabBarVisible, showAiBar, chatInputOpen, fileChatInputOpen],
+      save: () => state.updateSidebar(sidebarCollapsed, tabBarVisible, showAiBar, chatInputOpen, fileChatInputOpen),
+    },
+    sections: { value: sectionVisibility, save: () => state.updateSectionVisibility(sectionVisibility) },
+    pinned: { value: pinned, save: () => state.updatePinnedTabs(pinned) },
+    tabs: { value: [openTabs, activeTabId], save: () => state.updateTabs(openTabs, activeTabId) },
+    ...(projectDir && { project: { value: projectDir, save: () => state.setProjectDir(projectDir) } }),
+    ...(cwdAbsolute && { workspace: { value: cwdAbsolute, save: () => state.setWorkspaceCwd(cwdAbsolute) } }),
+  };
+}
+
+/** Saves what is open and how the window looks, shortly after it changed. */
 export function usePersistUIState() {
-  const dirtyRef = useRef(false);
-  const latestRef = useRef({
-    sidebarCollapsed: useAppShellStore.getState().sidebarCollapsed,
-    tabBarVisible: useAppShellStore.getState().tabBarVisible,
-    showAiBar: useAppShellStore.getState().showAiBar,
-    chatInputOpen: useAppShellStore.getState().chatInputOpen,
-    fileChatInputOpen: useAppShellStore.getState().fileChatInputOpen,
-    pinnedTabs: useSessionStore.getState().tabs.filter((t) => t.pinned).map((t) => t.id),
-    sectionVisibility: { ...useAppShellStore.getState().sectionVisibility },
-    projectDir: useAppShellStore.getState().projectDir,
-    workspaceCwd: useAppShellStore.getState().cwdAbsolute,
-    openTabs: useSessionStore.getState().tabs.map((t) => ({
-      id: t.id,
-      tab_type: t.type,
-      title: t.name || "",
-      cwd: t.cwd || "",
-      pinned: !!t.pinned,
-      file_path: t.filePath || null,
-      shell: t.shell || null,
-    })),
-    activeTabId: useSessionStore.getState().activeTabId,
-  });
-
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const flush = useRef(() => {
-    if (!dirtyRef.current) return;
-    dirtyRef.current = false;
-    const {
-      sidebarCollapsed, tabBarVisible, showAiBar, chatInputOpen, fileChatInputOpen, pinnedTabs, sectionVisibility,
-      projectDir, workspaceCwd, openTabs, activeTabId,
-    } = latestRef.current;
-
-    // Save UI toggles to state.json
-    state.updateSidebar(sidebarCollapsed, tabBarVisible, showAiBar, chatInputOpen, fileChatInputOpen).catch(() => {});
-    state.updatePinnedTabs(pinnedTabs).catch(() => {});
-    if (sectionVisibility) {
-      state.updateSectionVisibility(sectionVisibility).catch(() => {});
-    }
-    if (projectDir) {
-      state.setProjectDir(projectDir).catch(() => {});
-    }
-    if (workspaceCwd) {
-      state.setWorkspaceCwd(workspaceCwd).catch(() => {});
-    }
-    state.updateTabs(openTabs, activeTabId).catch(() => {});
-  });
+  const isReady = useAppShellStore((shell) => shell.bootstrapReady);
 
   useEffect(() => {
-    const scheduleWrite = () => {
-      dirtyRef.current = true;
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(flush.current, 1000);
+    if (!isReady || !isMainWindow()) return;
+    const saved = new Map<string, string>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const flush = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      for (const [key, { value, save }] of Object.entries(saves())) {
+        const serialized = JSON.stringify(value);
+        if (saved.get(key) === serialized) continue;
+        saved.set(key, serialized);
+        save().catch((error) => {
+          saved.delete(key);
+          console.warn(`Failed to save the UI state (${key}):`, error);
+        });
+      }
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(flush, SAVE_DELAY_MS);
     };
 
-    const unsub1 = useAppShellStore.subscribe((s) => {
-      const { sidebarCollapsed, tabBarVisible, showAiBar, chatInputOpen, fileChatInputOpen, sectionVisibility, projectDir, cwdAbsolute } = s;
-      const l = latestRef.current;
-      l.sidebarCollapsed = sidebarCollapsed;
-      l.tabBarVisible = tabBarVisible;
-      l.showAiBar = showAiBar;
-      l.chatInputOpen = chatInputOpen;
-      l.fileChatInputOpen = fileChatInputOpen;
-      l.sectionVisibility = { ...sectionVisibility };
-      l.projectDir = projectDir;
-      l.workspaceCwd = cwdAbsolute;
-      scheduleWrite();
-    });
-
-    const unsub2 = useSessionStore.subscribe((s) => {
-      const pinned = s.tabs.filter((t) => t.pinned).map((t) => t.id);
-      latestRef.current.pinnedTabs = pinned;
-      latestRef.current.openTabs = s.tabs.map((t) => ({
-        id: t.id,
-        tab_type: t.type,
-        title: t.name || "",
-        cwd: t.cwd || "",
-        pinned: !!t.pinned,
-        file_path: t.filePath || null,
-        shell: t.shell || null,
-      }));
-      latestRef.current.activeTabId = s.activeTabId;
-      scheduleWrite();
-    });
-
-    const onUnload = () => flush.current();
-    window.addEventListener("beforeunload", onUnload);
-
+    const stopFollowingShell = useAppShellStore.subscribe(schedule);
+    const stopFollowingTabs = useSessionStore.subscribe(schedule);
+    window.addEventListener("beforeunload", flush);
     return () => {
-      unsub1();
-      unsub2();
-      window.removeEventListener("beforeunload", onUnload);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      flush.current();
+      stopFollowingShell();
+      stopFollowingTabs();
+      window.removeEventListener("beforeunload", flush);
+      flush();
     };
-  }, []);
+  }, [isReady]);
 }

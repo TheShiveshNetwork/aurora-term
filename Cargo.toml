@@ -7,8 +7,11 @@ members = [
     "crates/aurora-config",
     "crates/aurora-sidecar",
     "crates/aurora-ai",
+    "crates/aurora-git",
+    "crates/aurora-process",
+    "crates/aurora-files",
+    "crates/aurora-system",
     "crates/aurora-commands",
-    "crates/aurora-cloud",
     "crates/aurora-update",
     "crates/aurora-lsp",
     "crates/aurora-lsp-fetch",
@@ -23,12 +26,14 @@ aurora-db       = { path = "crates/aurora-db" }
 aurora-config   = { path = "crates/aurora-config" }
 aurora-sidecar  = { path = "crates/aurora-sidecar" }
 aurora-ai       = { path = "crates/aurora-ai" }
+aurora-git      = { path = "crates/aurora-git" }
+aurora-process  = { path = "crates/aurora-process" }
+aurora-files    = { path = "crates/aurora-files" }
+aurora-system   = { path = "crates/aurora-system" }
 aurora-commands = { path = "crates/aurora-commands" }
 aurora-lsp      = { path = "crates/aurora-lsp" }
 aurora-lsp-fetch = { path = "crates/aurora-lsp-fetch" }
-aurora-cloud    = { path = "crates/aurora-cloud" }
 aurora-update   = { path = "crates/aurora-update" }
-
 
 # Serialization
 serde      = { version = "1.0", features = ["derive", "rc"] }
@@ -37,7 +42,6 @@ toml       = "0.8"
 
 # Error handling
 thiserror = "2.0"
-anyhow    = "1.0"
 
 # Async runtime
 tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util"] }
@@ -55,16 +59,11 @@ which        = "7.0"
 
 # Database
 rusqlite = { version = "0.31", features = ["bundled"] }
-nucleo   = "0.5"
 
 # HTTP
 reqwest = { version = "0.12", features = ["json", "stream"] }
 
-# AI
-async-trait  = "0.1"
-futures-util = "0.3"
-
-# Tauri (only aurora-app and aurora-config use these)
+# Tauri (only aurora-app and aurora-commands use these)
 tauri               = { version = "2.1.1", features = ["image-png"] }
 tauri-build         = { version = "2", features = [] }
 
@@ -73,14 +72,15 @@ keyring = "2.1"
 base64  = "0.22"
 ignore  = "0.4"
 sysinfo = "0.31"
-notify  = "7.0"
 rfd     = "0.15"
 globset = "0.4"
 
-# Cloud sync
-semver    = "0.11"
-sha2      = "0.10"
-tiny_http = "0.12"
+# Tests
+tempfile = "3"
+
+# Updates and downloads
+semver = "1"
+sha2   = "0.10"
 
 [profile.release]
 opt-level     = "z"

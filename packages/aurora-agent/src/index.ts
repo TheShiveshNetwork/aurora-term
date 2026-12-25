@@ -1,22 +1,30 @@
 import './load-env';
+import { configureLogger } from './logger';
 import { startServer } from './server';
-import { configureLogger, rootLogger } from './logger';
 
-const logLevel = (process.env.LOG_LEVEL || 'debug') as any;
-const logPretty = process.env.LOG_PRETTY === '1' || process.env.LOG_PRETTY === 'true';
-const logFilePath = process.env.LOG_FILE_PATH || undefined;
-configureLogger({ level: logLevel, pretty: logPretty, logFilePath });
+const DEFAULT_PORT = 4096;
 
-const args = process.argv.slice(2);
-const portIdx = args.indexOf('--port');
-let port = 4096;
+configureLogger({
+  level: process.env.LOG_LEVEL,
+  pretty: process.env.LOG_PRETTY === '1' || process.env.LOG_PRETTY === 'true',
+  filePath: process.env.LOG_FILE_PATH,
+});
 
-if (portIdx !== -1 && args[portIdx + 1]) {
-  const parsedPort = parseInt(args[portIdx + 1], 10);
-  if (!isNaN(parsedPort)) {
-    port = parsedPort;
-  }
+const token = process.env.AURORA_AGENT_TOKEN;
+if (token) {
+  // The app holds the other end of stdin, so it closes when the app is gone.
+  process.stdin.on('close', () => process.exit(0));
+  process.stdin.resume();
 }
 
-rootLogger.info('Starting Aura agent', { port, logLevel, logFilePath, nodeVersion: process.version, platform: process.platform });
-startServer(port);
+const portFlag = process.argv.indexOf('--port');
+const port = portFlag === -1 ? DEFAULT_PORT : Number(process.argv[portFlag + 1]);
+if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+  console.error('--port needs a port number.');
+  process.exit(1);
+}
+
+startServer(port, token).catch((error: unknown) => {
+  console.error('Failed to start the agent:', error);
+  process.exit(1);
+});

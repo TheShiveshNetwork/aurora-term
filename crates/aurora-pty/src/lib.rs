@@ -1,8 +1,9 @@
-pub mod manager;
-pub mod session;
-pub mod shell;
-pub mod watchdog;
+mod decoder;
+mod manager;
+mod session;
+mod shell;
+mod watchdog;
 
-pub use manager::PtyManager;
-pub use session::{PtySession, PtyEvent};
-pub use watchdog::start_process_watchdog;
+pub use manager::{PtyManager, SpawnOptions};
+pub use session::{PtyEvent, PtyEventKind, SessionInfo};
+pub use shell::default_cwd;

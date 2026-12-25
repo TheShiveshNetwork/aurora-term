@@ -11,12 +11,13 @@ declare global {
   }
 }
 
+/** Without the query, as that of the sign-in is nobody else's business. */
 export function trackPageView(pathname: string): void {
   window.dataLayer = window.dataLayer ?? [];
   window.dataLayer.push({
     event: "page_view",
-    page_location: window.location.href,
-    page_path: `${pathname}${window.location.search}`,
+    page_location: `${window.location.origin}${pathname}`,
+    page_path: pathname,
     page_title: document.title,
   });
 }

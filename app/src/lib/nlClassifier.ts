@@ -1,14 +1,10 @@
-export type InputMode = "command" | "natural-language" | "unknown";
-export type ShellType = "powershell" | "bash";
+type InputMode = "command" | "natural-language" | "unknown";
+type ShellType = "powershell" | "bash";
 
 let AVAILABLE_COMMANDS: Set<string> | null = null;
 
 export function setAvailableCommands(commands: string[]): void {
   AVAILABLE_COMMANDS = new Set(commands);
-}
-
-export function getAvailableCommands(): Set<string> | null {
-  return AVAILABLE_COMMANDS;
 }
 
 const SHELL_OPERATORS = /[|><;&$`!(){}]|&&|\|\||2>&1|2>|1>|\$\(|`/;

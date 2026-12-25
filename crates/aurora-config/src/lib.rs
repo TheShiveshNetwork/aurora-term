@@ -1,7 +1,7 @@
 pub mod keychain;
-pub mod manager;
-pub mod state;
+mod manager;
+mod storage;
+mod ui_state;
 
-pub use keychain::KeychainManager;
 pub use manager::ConfigManager;
-pub use state::{UiStateManager, UiState, SavedTab};
+pub use ui_state::{SavedTab, UiState, UiStateManager};

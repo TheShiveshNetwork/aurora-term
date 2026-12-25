@@ -1,7 +1,5 @@
 export type ProviderName = 'anthropic' | 'openai' | 'gemini' | 'nvidia' | 'ollama' | 'groq';
 
-export type TaskTier = 'fast' | 'balanced' | 'powerful';
-
 export interface ProviderConfig {
   name: ProviderName;
   enabled: boolean;

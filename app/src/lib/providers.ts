@@ -1,6 +1,6 @@
 import type { ProviderName } from "@aurora/types";
 
-export interface ProviderInfo {
+interface ProviderInfo {
   id: ProviderName;
   displayName: string;
   requiresApiKey: boolean;
@@ -10,7 +10,7 @@ export interface ProviderInfo {
   brandColor: string;
 }
 
-const PROVIDERS_DATA: ProviderInfo[] = [
+export const PROVIDERS: ProviderInfo[] = [
   {
     id: "anthropic",
     displayName: "Anthropic",
@@ -67,30 +67,10 @@ const PROVIDERS_DATA: ProviderInfo[] = [
   },
 ];
 
-export class ProviderRegistry {
-  private static byId = new Map<ProviderName, ProviderInfo>(
-    PROVIDERS_DATA.map((p) => [p.id, p])
-  );
+export const PROVIDER_IDS = PROVIDERS.map((provider) => provider.id);
 
-  static getAll(): ProviderInfo[] {
-    return PROVIDERS_DATA;
-  }
-
-  static getIds(): ProviderName[] {
-    return PROVIDERS_DATA.map((p) => p.id);
-  }
-
-  static get(id: ProviderName): ProviderInfo {
-    const info = ProviderRegistry.byId.get(id);
-    if (!info) throw new Error(`Unknown provider: ${id}`);
-    return info;
-  }
-
-  static getApiKeyProviders(): ProviderInfo[] {
-    return PROVIDERS_DATA.filter((p) => p.requiresApiKey);
-  }
-
-  static getApiKeyProviderIds(): ProviderName[] {
-    return ProviderRegistry.getApiKeyProviders().map((p) => p.id);
-  }
+export function getProvider(id: ProviderName): ProviderInfo {
+  const provider = PROVIDERS.find((candidate) => candidate.id === id);
+  if (!provider) throw new Error(`Unknown provider: ${id}`);
+  return provider;
 }

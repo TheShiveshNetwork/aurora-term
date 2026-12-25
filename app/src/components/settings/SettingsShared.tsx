@@ -1,30 +1,27 @@
-import React, { createContext } from "react";
-import { EditorThemeName } from "../../stores/useSettingsStore";
-import type { AppConfig } from "../../lib/ipc";
-import { ProviderName } from "@aurora/types";
+import { createContext, Fragment, type ReactNode, useContext } from "react";
+import { ChevronRight } from "lucide-react";
+import type { EditorThemeName } from "../../stores/useSettingsStore";
+import type { DraftSettings } from "../../lib/settingsDraft";
+import type { ProviderName } from "@aurora/types";
 
-export interface DraftSettings {
-  config: AppConfig;
-  sidebarCollapsed: boolean;
-  showAiBar: boolean;
-  chatInputOpen: boolean;
-  fileChatInputOpen: boolean;
-  tabBarVisible: boolean;
-}
-
-export interface SettingsContextType {
+interface SettingsContextType {
   draft: DraftSettings;
   updateDraft: (updater: (prev: DraftSettings) => void) => void;
-  /** Switches the default provider immediately; never marks the page dirty. */
-  setActiveProviderNow: (name: ProviderName) => void;
-  providerPage: string | null;
-  setProviderPage: (name: string | null) => void;
+  /** Saves the provider at once. */
+  setActiveProvider: (name: ProviderName) => Promise<void>;
+  /** Opens the page of a provider. */
+  openProvider: (name: ProviderName) => void;
 }
 
 export const SettingsContext = createContext<SettingsContextType | null>(null);
 
+export function useSettings(): SettingsContextType {
+  const context = useContext(SettingsContext);
+  if (!context) throw new Error("useSettings needs a SettingsContext.");
+  return context;
+}
 
-export function SectionTitle({ children }: { children: React.ReactNode }) {
+export function SectionTitle({ children }: { children: ReactNode }) {
   return (
     <div className="flex items-center gap-2 pb-2 border-b border-white/6">
       <span className="text-[13px] font-semibold text-on-surface">{children}</span>
@@ -32,7 +29,7 @@ export function SectionTitle({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function FieldRow({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
+export function FieldRow({ label, description, children }: { label: string; description?: string; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between">
       <div className="flex flex-col gap-0.5">
@@ -53,19 +50,13 @@ export interface BreadcrumbItem {
   onClick?: () => void;
 }
 
-export function Breadcrumbs({ items }: { items: (string | BreadcrumbItem)[] }) {
-  const resolved: BreadcrumbItem[] = items.map((item) =>
-    typeof item === "string" ? { label: item } : item
-  );
-
+export function Breadcrumbs({ items }: { items: BreadcrumbItem[] }) {
   return (
     <div className="flex items-center gap-1.5 text-[11px] mb-5 select-none text-on-surface/35">
-      {resolved.map((item, i) => (
-        <React.Fragment key={i}>
+      {items.map((item, i) => (
+        <Fragment key={i}>
           {i > 0 && (
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="shrink-0">
-              <path d="M3.5 2L6.5 5l-3 3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <ChevronRight size={10} className="shrink-0" />
           )}
           {item.onClick ? (
             <button
@@ -75,26 +66,39 @@ export function Breadcrumbs({ items }: { items: (string | BreadcrumbItem)[] }) {
               {item.label}
             </button>
           ) : (
-            <span className={i === resolved.length - 1 ? "text-[#E8EAF0]/60" : ""}>{item.label}</span>
+            <span className={i === items.length - 1 ? "text-[#E8EAF0]/60" : ""}>{item.label}</span>
           )}
-        </React.Fragment>
+        </Fragment>
       ))}
     </div>
   );
 }
 
-export const THEME_OPTIONS: { value: EditorThemeName; label: string }[] = [
-  { value: "dracula", label: "Dracula" },
-  { value: "one-dark", label: "One Dark" },
-  { value: "atomone", label: "Atom One" },
-  { value: "bespin", label: "Bespin" },
-  { value: "github", label: "GitHub Dark" },
-  { value: "material", label: "Material" },
-  { value: "monokai", label: "Monokai" },
-  { value: "nord", label: "Nord" },
-  { value: "okaidia", label: "Okaidia" },
-  { value: "solarized", label: "Solarized Dark" },
-  { value: "tokyo-night", label: "Tokyo Night" },
-  { value: "vscode", label: "VS Code Dark" },
-  { value: "xcode", label: "Xcode Dark" },
+export const THEME_OPTIONS: { id: EditorThemeName; label: string }[] = [
+  { id: "dracula", label: "Dracula" },
+  { id: "one-dark", label: "One Dark" },
+  { id: "atomone", label: "Atom One" },
+  { id: "bespin", label: "Bespin" },
+  { id: "github", label: "GitHub Dark" },
+  { id: "material", label: "Material" },
+  { id: "monokai", label: "Monokai" },
+  { id: "nord", label: "Nord" },
+  { id: "okaidia", label: "Okaidia" },
+  { id: "solarized", label: "Solarized Dark" },
+  { id: "tokyo-night", label: "Tokyo Night" },
+  { id: "vscode", label: "VS Code Dark" },
+  { id: "xcode", label: "Xcode Dark" },
 ];
+
+export function ErrorText({ text }: { text: string | null }) {
+  if (!text) return null;
+  return <div className="px-2.5 py-1.5 text-[11px] rounded-md text-[#FF6B6B] bg-[rgba(255,107,107,0.08)]">{text}</div>;
+}
+
+export function SelectedBadge() {
+  return (
+    <span className="text-[10px] px-2 py-0.5 rounded-md font-medium tracking-wide bg-blue-500/10 text-blue-400 border border-blue-500/20">
+      Selected
+    </span>
+  );
+}

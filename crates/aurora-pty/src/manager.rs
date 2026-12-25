@@ -1,166 +1,191 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use aurora_core::AppError;
-use crate::session::{PtySession, PtyEvent, start_reader_loop};
-use crate::watchdog::start_process_watchdog;
+use portable_pty::CommandBuilder;
+use tokio::sync::mpsc::UnboundedSender;
 
-#[derive(Default)]
+use crate::session::{PtyEvent, PtySession, SessionInfo};
+use crate::shell::{default_cwd, resolve_shell};
+use crate::watchdog::Watchdog;
+
+pub struct SpawnOptions {
+    /// Who starts the shell: the label of a window.
+    pub owner: String,
+    /// Shell to run. Empty for the platform default.
+    pub shell: String,
+    pub args: Vec<String>,
+    pub env: HashMap<String, String>,
+    pub cwd: Option<String>,
+}
+
+/// Owns the running shells and reports what they do through one channel.
 pub struct PtyManager {
-    sessions: HashMap<String, PtySession>,
+    sessions: Mutex<HashMap<String, PtySession>>,
+    events: UnboundedSender<PtyEvent>,
+    watchdog: Watchdog,
 }
 
 impl PtyManager {
-    pub fn new() -> Self {
+    pub fn new(events: UnboundedSender<PtyEvent>) -> Self {
         Self {
-            sessions: HashMap::new(),
+            sessions: Mutex::default(),
+            events,
+            watchdog: Watchdog::default(),
         }
     }
 
-    /// Spawn a new PTY session. The reader loop sends events
-    /// through the provided `event_sender`. The caller (aurora-app)
-    /// is responsible for bridging these events to Tauri.
-    pub async fn spawn(
-        &mut self,
-        session_id: String,
-        shell: String,
-        args: Vec<String>,
-        env: HashMap<String, String>,
-        cwd: Option<String>,
-        event_sender: tokio::sync::mpsc::UnboundedSender<PtyEvent>,
-    ) -> Result<(), AppError> {
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                cols: 80,
-                rows: 24,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| AppError::Pty(format!("Failed to open PTY: {}", e)))?;
-
-        let mut cmd = CommandBuilder::new(&shell);
-        cmd.args(&args);
-        
-        if let Some(dir) = cwd {
-            cmd.cwd(dir);
+    pub fn spawn(&self, session_id: String, options: SpawnOptions) -> Result<(), AppError> {
+        let mut command = CommandBuilder::new(resolve_shell(&options.shell));
+        command.args(&options.args);
+        match options.cwd.filter(|cwd| !cwd.is_empty()) {
+            Some(cwd) => command.cwd(cwd),
+            None => command.cwd(default_cwd()?),
         }
-        
-        // Set standard env variables
-        for (k, v) in env {
-            cmd.env(k, v);
+        for (key, value) in options.env {
+            command.env(key, value);
         }
+        // The frontend renders with xterm.js, whatever the app was started from.
+        command.env("TERM", "xterm-256color");
 
-        // Set default TERM if not present
-        cmd.env("TERM", "xterm-256color");
-
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| AppError::Pty(format!("Failed to clone reader: {}", e)))?;
-
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| AppError::Pty(format!("Failed to take writer: {}", e)))?;
-
-        let shell_pid = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| AppError::Pty(format!("Failed to spawn shell command: {}", e)))?
-            .process_id()
-            .unwrap_or(0);
-
-        // Start reader loop with channel-based event delivery
-        let watchdog_sender = event_sender.clone();
-        start_reader_loop(reader, session_id.clone(), event_sender);
-        if shell_pid != 0 {
-            start_process_watchdog(session_id.clone(), shell_pid, watchdog_sender);
-        }
-
-        let session = PtySession::new(session_id.clone(), pair.master, writer);
-        self.sessions.insert(session_id, session);
-
+        let session = PtySession::spawn(
+            Arc::new(SessionInfo {
+                id: session_id.clone(),
+                owner: options.owner,
+            }),
+            command,
+            self.events.clone(),
+            &self.watchdog,
+        )?;
+        let replaced = self.sessions().insert(session_id, session);
+        drop(replaced);
         Ok(())
     }
 
-    pub fn write(&mut self, session_id: &str, data: &str) -> Result<(), AppError> {
-        let session = self
-            .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| AppError::Pty(format!("PTY session not found: {}", session_id)))?;
-        session.write(data)
+    /// Queue input for a shell. Never blocks.
+    pub fn write(&self, session_id: &str, data: String) -> Result<(), AppError> {
+        self.sessions()
+            .get(session_id)
+            .ok_or_else(|| not_found(session_id))?
+            .write(data)
     }
 
     pub fn resize(&self, session_id: &str, cols: u16, rows: u16) -> Result<(), AppError> {
-        let session = self
-            .sessions
+        self.sessions()
             .get(session_id)
-            .ok_or_else(|| AppError::Pty(format!("PTY session not found: {}", session_id)))?;
-        session.resize(cols, rows)
+            .ok_or_else(|| not_found(session_id))?
+            .resize(cols, rows)
     }
 
-    pub fn kill(&mut self, session_id: &str) -> Result<(), AppError> {
-        if self.sessions.remove(session_id).is_some() {
-            Ok(())
-        } else {
-            Err(AppError::Pty(format!("PTY session not found: {}", session_id)))
-        }
+    pub fn kill(&self, session_id: &str) -> Result<(), AppError> {
+        let session = self.sessions().remove(session_id);
+        session.map(drop).ok_or_else(|| not_found(session_id))
     }
+
+    /// End all shells that `owner` started.
+    pub fn kill_owned_by(&self, owner: &str) {
+        let ended: Vec<PtySession> = {
+            let mut sessions = self.sessions();
+            let (ended, kept) = std::mem::take(&mut *sessions)
+                .into_iter()
+                .partition::<HashMap<_, _>, _>(|(_, session)| session.info.owner == owner);
+            *sessions = kept;
+            ended.into_values().collect()
+        };
+        drop(ended);
+    }
+
+    /// Sessions must be dropped after this lock, because closing a terminal can
+    /// block for a moment.
+    fn sessions(&self) -> MutexGuard<'_, HashMap<String, PtySession>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn not_found(session_id: &str) -> AppError {
+    AppError::Pty(format!("PTY session not found: {session_id}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::shell::detect_default_shell;
-    use tokio::sync::mpsc;
     use std::time::Duration;
 
-    #[tokio::test]
-    async fn test_pty_spawn_and_write() {
-        let mut manager = PtyManager::new();
-        let (sender, mut receiver) = mpsc::unbounded_channel();
-        let shell = detect_default_shell();
-        let session_id = "test-session".to_string();
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-        manager.spawn(
-            session_id.clone(),
-            shell,
-            vec![],
-            std::collections::HashMap::new(),
-            None,
-            sender,
-        ).await.unwrap();
+    use super::*;
+    use crate::session::PtyEventKind;
 
-        // Write a simple command to the PTY
-        #[cfg(target_os = "windows")]
-        manager.write("test-session", "echo hello_pty\r\n").unwrap();
-        #[cfg(not(target_os = "windows"))]
-        manager.write("test-session", "echo hello_pty\n").unwrap();
+    fn start_shell() -> (PtyManager, UnboundedReceiver<PtyEvent>) {
+        let (sender, receiver) = unbounded_channel();
+        let manager = PtyManager::new(sender);
+        let options = SpawnOptions {
+            owner: "main".to_string(),
+            shell: String::new(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            cwd: None,
+        };
+        manager.spawn("test".to_string(), options).unwrap();
+        (manager, receiver)
+    }
 
-        // Read channel events to make sure we get the data output
-        let mut found = false;
-        let timeout = tokio::time::sleep(Duration::from_secs(3));
-        tokio::pin!(timeout);
-
-        loop {
-            tokio::select! {
-                _ = &mut timeout => {
-                    break;
-                }
-                event = receiver.recv() => {
-                    if let Some(PtyEvent::Data { data, .. }) = event {
-                        if data.contains("hello_pty") {
-                            found = true;
-                            break;
-                        }
-                    }
+    async fn wait_for(
+        receiver: &mut UnboundedReceiver<PtyEvent>,
+        mut is_match: impl FnMut(&PtyEvent) -> bool,
+    ) -> PtyEvent {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let event = receiver.recv().await.expect("event channel closed");
+                if is_match(&event) {
+                    return event;
                 }
             }
-        }
+        })
+        .await
+        .expect("timed out waiting for a PTY event")
+    }
 
-        manager.kill("test-session").unwrap();
-        assert!(found, "Did not receive expected PTY echo output");
+    #[tokio::test]
+    async fn output_is_forwarded() {
+        let (manager, mut receiver) = start_shell();
+        manager
+            .write("test", "echo hello_pty\r\n".to_string())
+            .unwrap();
+        wait_for(
+            &mut receiver,
+            |event| matches!(&event.kind, PtyEventKind::Data(data) if data.contains("hello_pty")),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn exit_reports_the_shells_exit_code() {
+        let (manager, mut receiver) = start_shell();
+        manager.write("test", "exit 7\r\n".to_string()).unwrap();
+        let event = wait_for(&mut receiver, |event| {
+            matches!(event.kind, PtyEventKind::Exit(_))
+        })
+        .await;
+        assert!(event.kind == PtyEventKind::Exit(7));
+    }
+
+    #[tokio::test]
+    async fn killing_a_session_ends_its_shell() {
+        let (manager, mut receiver) = start_shell();
+        manager.kill("test").unwrap();
+        wait_for(&mut receiver, |event| {
+            matches!(event.kind, PtyEventKind::Exit(_))
+        })
+        .await;
+        assert!(manager.write("test", "echo".to_string()).is_err());
+    }
+
+    #[tokio::test]
+    async fn only_the_shells_of_an_owner_are_ended() {
+        let (manager, _receiver) = start_shell();
+        manager.kill_owned_by("other");
+        manager.resize("test", 100, 30).unwrap();
+        manager.kill_owned_by("main");
+        assert!(manager.resize("test", 100, 30).is_err());
     }
 }
-

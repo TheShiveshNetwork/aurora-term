@@ -1,37 +1,53 @@
-import { Tab } from "@aurora/types";
+import { useState } from "react";
+import { notifyError } from "../../lib/notify";
+import { discardTab, saveTab } from "../../lib/tabs";
+import { useAppShellStore } from "../../stores/useAppShellStore";
+import { useSessionStore } from "../../stores/useSessionStore";
+import { Button } from "../ui/Button";
+import { Modal } from "../ui/Modal";
 
-interface SaveChangesModalProps {
-  tab: Tab | null;
-  onDiscard: () => void;
-  onCancel: () => void;
-  onSave: () => void;
-}
-
-export function SaveChangesModal({ tab, onDiscard, onCancel, onSave }: SaveChangesModalProps) {
+/** Asks about one file after the other when tabs with unsaved changes are closed. */
+export function SaveChangesModal() {
+  const [tabId, ...others] = useAppShellStore((state) => state.unsavedTabIds);
+  const setUnsavedTabIds = useAppShellStore((state) => state.setUnsavedTabIds);
+  const tab = useSessionStore((state) => state.tabs.find((candidate) => candidate.id === tabId));
+  const [isSaving, setIsSaving] = useState(false);
   if (!tab) return null;
 
+  const cancel = () => setUnsavedTabIds([]);
+  const closeTab = () => {
+    discardTab(tab.id);
+    setUnsavedTabIds(others);
+  };
+  const saveAndClose = async () => {
+    setIsSaving(true);
+    try {
+      await saveTab(tab.id);
+      closeTab();
+    } catch (error) {
+      notifyError(error);
+      cancel();
+    }
+    setIsSaving(false);
+  };
+
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50 backdrop-blur-sm" onClick={onCancel}>
-      <div className="bg-surface-container-high border border-outline-variant/20 rounded-xl shadow-2xl w-[420px] overflow-hidden" onClick={(event) => event.stopPropagation()}>
-        <div className="px-5 pt-5 pb-3">
-          <h3 className="text-sm font-semibold text-on-surface mb-2">Save changes?</h3>
-          <p className="text-xs text-on-surface-variant/80 leading-relaxed">
-            Do you want to save the changes you made to <span className="text-primary font-medium">{tab.name}</span>?
-          </p>
-          <p className="text-[10px] text-on-surface-variant/50 mt-1">Your changes will be lost if you don't save them.</p>
-        </div>
-        <div className="flex justify-end gap-2 px-5 pb-4 pt-2">
-          <button className="px-3 py-1.5 text-[11px] rounded-lg border border-outline-variant/20 text-on-surface-variant hover:bg-surface-variant/20 transition-colors cursor-pointer" onClick={onDiscard}>
-            Don't Save
-          </button>
-          <button className="px-3 py-1.5 text-[11px] rounded-lg text-on-surface-variant hover:bg-surface-variant/20 transition-colors cursor-pointer" onClick={onCancel}>
-            Cancel
-          </button>
-          <button className="px-3 py-1.5 text-[11px] rounded-lg bg-primary text-on-primary hover:bg-primary/90 transition-colors cursor-pointer font-semibold" onClick={onSave}>
-            Save
-          </button>
-        </div>
+    <Modal open onClose={cancel} title="Save changes?" width="420px">
+      <p className="text-xs text-on-surface-variant/80 leading-relaxed">
+        Do you want to save the changes you made to <span className="text-primary font-medium">{tab.name}</span>?
+      </p>
+      <p className="text-[10px] text-on-surface-variant/50 mt-1">Your changes will be lost if you don't save them.</p>
+      <div className="flex justify-end gap-2 pt-4">
+        <Button variant="secondary" size="sm" disabled={isSaving} onClick={closeTab}>
+          Don't Save
+        </Button>
+        <Button variant="ghost" size="sm" disabled={isSaving} onClick={cancel}>
+          Cancel
+        </Button>
+        <Button variant="primary" size="sm" disabled={isSaving} onClick={() => void saveAndClose()}>
+          Save
+        </Button>
       </div>
-    </div>
+    </Modal>
   );
 }

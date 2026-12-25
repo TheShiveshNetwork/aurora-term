@@ -1,0 +1,51 @@
+.aurora-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 40px;
+  font-size: 1.15rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  color: #eaf1ff;
+  background: rgb(79 140 255 / 18%);
+  border-radius: 16px;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 8px 24px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease;
+}
+
+.aurora-button:active {
+  transform: scale(0.97);
+}
+
+.aurora-button:focus-visible {
+  outline: 2px solid rgb(234 241 255 / 60%);
+  outline-offset: 3px;
+}
+
+/* Larger than the button, so that the glow of the rim can reach outside. */
+.aurora-button__shine {
+  position: absolute;
+  inset: -20px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.aurora-button__shine canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.aurora-button__label {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

@@ -1,29 +1,17 @@
 import { create } from "zustand";
-import { ProviderName, ProviderConfig, TaskTier } from "@aurora/types";
-
-interface PendingRequest {
-  tier: TaskTier;
-  abortable: boolean;
-}
+import type { ProviderName, ProviderConfig } from "@aurora/types";
 
 // Model defaults are intentionally NOT hardcoded here. They are hydrated from
 // the persisted config at bootstrap (applyAppConfig) and then healed against
-// each provider's live model list — see lib/modelDefaults.ts
+// each provider's live model list - see lib/modelDefaults.ts
 const emptyModels = { fastModel: "", balancedModel: "", powerfulModel: "", selectedModel: "" };
 
 interface AIStore {
   activeProvider: ProviderName;
   providers: Record<ProviderName, ProviderConfig>;
-  pendingRequests: Record<string, PendingRequest>;
-  streamingText: string | null;
-  
+
   setActiveProvider: (provider: ProviderName) => void;
-  setProviders: (providers: Record<ProviderName, ProviderConfig>) => void;
   updateProviderConfig: (provider: ProviderName, config: Partial<ProviderConfig>) => void;
-  addPendingRequest: (requestId: string, req: PendingRequest) => void;
-  removePendingRequest: (requestId: string) => void;
-  setStreamingText: (text: string | null) => void;
-  appendStreamingText: (text: string) => void;
 }
 
 export const useAIStore = create<AIStore>((set) => ({
@@ -72,11 +60,8 @@ export const useAIStore = create<AIStore>((set) => ({
       ...emptyModels,
     },
   },
-  pendingRequests: {},
-  streamingText: null,
 
   setActiveProvider: (provider) => set({ activeProvider: provider }),
-  setProviders: (providers) => set({ providers }),
   updateProviderConfig: (provider, config) =>
     set((state) => ({
       providers: {
@@ -86,23 +71,5 @@ export const useAIStore = create<AIStore>((set) => ({
           ...config,
         },
       },
-    })),
-  addPendingRequest: (requestId, req) =>
-    set((state) => ({
-      pendingRequests: {
-        ...state.pendingRequests,
-        [requestId]: req,
-      },
-    })),
-  removePendingRequest: (requestId) =>
-    set((state) => {
-      const copy = { ...state.pendingRequests };
-      delete copy[requestId];
-      return { pendingRequests: copy };
-    }),
-  setStreamingText: (text) => set({ streamingText: text }),
-  appendStreamingText: (text) =>
-    set((state) => ({
-      streamingText: (state.streamingText || "") + text,
     })),
 }));

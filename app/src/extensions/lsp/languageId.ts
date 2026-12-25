@@ -67,8 +67,7 @@ export function languageIdFromPath(filePath: string): string | null {
   if (base === "dockerfile" || base.endsWith(".dockerfile")) {
     return "dockerfile";
   }
-  const ext = base.includes(".") ? base.split(".").pop()! : "";
-  return EXT_TO_LANG[ext] ?? null;
+  return EXT_TO_LANG[base.split(".").slice(1).pop() ?? ""] ?? null;
 }
 
 // On Windows `C:\a\b.ts` -> `file:///c:/a/b.ts`. Posix `/a/b.ts` -> `file:///a/b.ts`.

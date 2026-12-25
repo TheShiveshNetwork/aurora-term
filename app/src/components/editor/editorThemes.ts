@@ -1,13 +1,5 @@
-import { EditorView } from "@codemirror/view";
-import { Compartment } from "@codemirror/state";
 import type { Extension } from "@codemirror/state";
 import type { EditorThemeName } from "../../stores/useSettingsStore";
-
-export function createThemeCompartment(): Compartment {
-  return new Compartment();
-}
-
-export const READONLY_EDITOR_THEME = EditorView.theme({});
 
 export async function getEditorTheme(name: EditorThemeName): Promise<Extension> {
   switch (name) {

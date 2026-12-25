@@ -1,63 +1,53 @@
-import { useEffect, useRef } from "react";
-import { getCurrentWindow, availableMonitors, LogicalPosition } from "@tauri-apps/api/window";
+import { useEffect } from "react";
+import { availableMonitors, getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
 
-const TITLE_BAR_VISIBLE = 30;
+/** How much of the window stays on a screen, so that the user can grab it, in CSS pixels. */
+const VISIBLE_PX = 100;
+const HIDDEN_ABOVE_PX = 20;
 
+async function clampToMonitors() {
+  const appWindow = getCurrentWindow();
+  const [position, size, monitors] = await Promise.all([
+    appWindow.outerPosition(),
+    appWindow.outerSize(),
+    availableMonitors(),
+  ]);
+  // Windows moves minimized windows far away.
+  if (monitors.length === 0 || (await appWindow.isMinimized())) return;
+
+  const scale = window.devicePixelRatio || 1;
+  const visible = VISIBLE_PX * scale;
+  const left = Math.min(...monitors.map((monitor) => monitor.position.x));
+  const top = Math.min(...monitors.map((monitor) => monitor.position.y));
+  const right = Math.max(...monitors.map((monitor) => monitor.position.x + monitor.size.width));
+  const bottom = Math.max(...monitors.map((monitor) => monitor.position.y + monitor.size.height));
+
+  const x = Math.min(Math.max(position.x, left + visible - size.width), right - visible);
+  const y = Math.min(Math.max(position.y, top - HIDDEN_ABOVE_PX * scale), bottom - visible);
+  if (x !== position.x || y !== position.y) {
+    await appWindow.setPosition(new PhysicalPosition(Math.round(x), Math.round(y)));
+  }
+}
+
+/** Keeps a part of the window on the screen. The window has no title bar of the OS for that. */
 export function useWindowClamp() {
-  const clamping = useRef(false);
-
   useEffect(() => {
-    const win = getCurrentWindow();
-
+    let isClamping = false;
     const clamp = async () => {
-      if (clamping.current) return;
-      clamping.current = true;
+      if (isClamping) return;
+      isClamping = true;
       try {
-        const pos = await win.outerPosition();
-        const monitors = await availableMonitors();
-        if (monitors.length === 0) return;
-
-        // outerPosition() returns physical pixels; monitor bounds are logical.
-        const dpr = window.devicePixelRatio || 1;
-        const logX = pos.x / dpr;
-        const logY = pos.y / dpr;
-
-        let minX = Infinity, maxX = -Infinity, maxY = -Infinity;
-        for (const m of monitors) {
-          minX = Math.min(minX, m.position.x);
-          maxX = Math.max(maxX, m.position.x + m.size.width);
-          maxY = Math.max(maxY, m.position.y + m.size.height);
-        }
-
-        let newX = logX;
-        let newY = logY;
-
-        if (logY < -TITLE_BAR_VISIBLE + 10) newY = -TITLE_BAR_VISIBLE + 10;
-        if (logY > maxY - 100) newY = maxY - 100;
-        if (logX + 100 > maxX) newX = maxX - 100;
-        if (logX + 100 < minX) newX = minX;
-
-        if (newX !== logX || newY !== logY) {
-          await win.setPosition(new LogicalPosition(newX, newY));
-        }
-      } catch {
-        // not running in Tauri or missing permission
-      } finally {
-        clamping.current = false;
+        await clampToMonitors();
+      } catch (error) {
+        console.warn("Failed to keep the window on the screen:", error);
       }
+      isClamping = false;
     };
 
-    clamp();
-
-    let unlisten: (() => void) | null = null;
-    const setup = async () => {
-      try {
-        unlisten = await win.onMoved(clamp);
-      } catch {
-        // not running in Tauri
-      }
+    void clamp();
+    const unlisten = getCurrentWindow().onMoved(clamp);
+    return () => {
+      unlisten.then((stop) => stop()).catch(console.warn);
     };
-    setup();
-    return () => { unlisten?.(); };
   }, []);
 }

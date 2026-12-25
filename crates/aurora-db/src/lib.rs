@@ -1,11 +1,14 @@
-pub mod agent_sessions;
-pub mod db;
-pub mod search;
+//! Durable per-project agent chat history in `history.db`.
 
-pub use agent_sessions::{
-    AgentMessageRecord, AgentProjectRecord, AgentSessionListItem, AgentSessionPatch,
-    AgentSessionRecord, AgentStorageStats, PruneReport, RetentionPolicy, RetentionPolicyBuilder,
-    TitleSource, project_id_for,
+mod agent_sessions;
+mod db;
+mod records;
+mod retention;
+
+pub use agent_sessions::project_id_for;
+pub use db::HistoryDb;
+pub use records::{
+    AgentMessageRecord, AgentProjectRecord, AgentSessionPatch, AgentSessionRecord,
+    AgentSessionRestored, ProjectHistory, TitleSource,
 };
-pub use db::{HistoryDb, HistoryEntry, Snippet};
-pub use search::fuzzy_search_history;
+pub use retention::{PruneReport, RetentionPolicy};

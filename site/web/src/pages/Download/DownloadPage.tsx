@@ -3,17 +3,14 @@ import { Container } from "../../components/ui";
 import { AuroraButton } from "../../components/ui/AuroraButton";
 import GradientWaves from "../../components/backgrounds/GradientWaves";
 import { Download } from "lucide-react";
-import { markBackgroundReady } from "../../lib/pageLoad";
-import { useExpectBackground } from "../../hooks/usePageAssets";
-import type { CpuKey, PlatformKey } from "../../lib/releases";
+import {
+  type CpuKey,
+  fetchLatestRelease,
+  type LatestRelease,
+  type PlatformKey,
+} from "../../lib/releases";
 
 type PlatformFilter = PlatformKey | "all";
-
-interface Installer {
-  name: string;
-  size: string | null;
-  url: string;
-}
 
 interface BrandIconProps {
   size?: number;
@@ -51,71 +48,7 @@ function LinuxIcon({ size = 20, className = "" }: BrandIconProps) {
   );
 }
 
-const SUPABASE_RELEASE_VERSION = "1.0.1";
-
-const SUPABASE_INSTALLERS: Record<PlatformKey, Installer[]> = {
-  windows: [
-    {
-      name: "Aurora_1.0.1_x64-setup.exe",
-      size: "38.5 MB",
-      url: "https://yybxsggbvuzjzlwlwbtv.supabase.co/storage/v1/object/public/aurora/1.0.1/Aurora_1.0.1_x64-setup.exe",
-    },
-  ],
-  macos: [
-    {
-      name: "Aurora_1.0.1_aarch64.dmg",
-      size: "43.2 MB",
-      url: "https://yybxsggbvuzjzlwlwbtv.supabase.co/storage/v1/object/public/aurora/1.0.1/Aurora_1.0.1_aarch64.dmg",
-    },
-    {
-      name: "Aurora_1.0.1_x64.dmg",
-      size: "45.7 MB",
-      url: "https://yybxsggbvuzjzlwlwbtv.supabase.co/storage/v1/object/public/aurora/1.0.1/Aurora_1.0.1_x64.dmg",
-    },
-    {
-      name: "Aurora_1.0.1_aarch64.app.tar.gz",
-      size: "39.7 MB",
-      url: "https://yybxsggbvuzjzlwlwbtv.supabase.co/storage/v1/object/public/aurora/1.0.1/Aurora_1.0.1_aarch64.app.tar.gz",
-    },
-    {
-      name: "Aurora_1.0.1_x64.app.tar.gz",
-      size: "42.3 MB",
-      url: "https://yybxsggbvuzjzlwlwbtv.supabase.co/storage/v1/object/public/aurora/1.0.1/Aurora_1.0.1_x64.app.tar.gz",
-    },
-  ],
-  linux: [
-    {
-      name: "Aurora_1.0.1_amd64.deb",
-      size: "49.5 MB",
-      url: "https://yybxsggbvuzjzlwlwbtv.supabase.co/storage/v1/object/public/aurora/1.0.1/Aurora_1.0.1_amd64.deb",
-    },
-    {
-      name: "Aurora_1.0.1_arm64.deb",
-      size: "49.8 MB",
-      url: "https://yybxsggbvuzjzlwlwbtv.supabase.co/storage/v1/object/public/aurora/1.0.1/Aurora_1.0.1_arm64.deb",
-    },
-    {
-      name: "Aurora-1.0.1-1.x86_64.rpm",
-      size: "49.5 MB",
-      url: "https://yybxsggbvuzjzlwlwbtv.supabase.co/storage/v1/object/public/aurora/1.0.1/Aurora-1.0.1-1.x86_64.rpm",
-    },
-  ],
-};
-
-const PRIMARY_DOWNLOADS: Record<PlatformKey, Record<CpuKey, string>> = {
-  windows: {
-    x64: SUPABASE_INSTALLERS.windows[0].url,
-    arm64: SUPABASE_INSTALLERS.windows[0].url,
-  },
-  macos: {
-    x64: SUPABASE_INSTALLERS.macos[1].url,
-    arm64: SUPABASE_INSTALLERS.macos[0].url,
-  },
-  linux: {
-    x64: SUPABASE_INSTALLERS.linux[0].url,
-    arm64: SUPABASE_INSTALLERS.linux[1].url,
-  },
-};
+const RELEASES_URL = "https://github.com/TheShiveshNetwork/aurora-term/releases";
 
 const platforms: Platform[] = [
   { key: "windows", name: "Windows", note: "x86_64 · NSIS", icon: WindowsIcon },
@@ -123,69 +56,58 @@ const platforms: Platform[] = [
   { key: "linux", name: "Linux", note: "Debian · RPM", icon: LinuxIcon },
 ];
 
-const detectPlatform = (): PlatformFilter => {
-  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  if (/Mac|iPhone|iPad|iPod/i.test(ua)) return "macos";
-  if (/Windows/i.test(ua)) return "windows";
+function detectPlatform(): PlatformKey {
+  if (/Mac|iPhone|iPad|iPod/i.test(navigator.userAgent)) return "macos";
+  if (/Windows/i.test(navigator.userAgent)) return "windows";
   return "linux";
-};
+}
 
-// Only an explicit UA marker promotes a visitor to arm64. Apple Silicon also
-// reports "Intel Mac OS X", so anything unstated stays x64 and the x64 installer
-// remains the safe default.
-const detectCpu = (): CpuKey => {
-  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  return /arm64|aarch64/i.test(ua) ? "arm64" : "x64";
-};
+/** Macs with Apple Silicon say "Intel" too, so x64 is only a guess for them. */
+function detectCpu(): CpuKey {
+  return /arm64|aarch64/i.test(navigator.userAgent) ? "arm64" : "x64";
+}
 
-export default function DownloadPage() {
-  useExpectBackground();
+function formatSize(bytes: number): string {
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
 
-  const [filter, setFilter] = useState<PlatformFilter>("all");
-  const [detected, setDetected] = useState<PlatformKey>("linux");
-  const [cpu, setCpu] = useState<CpuKey>("x64");
+function useLatestRelease() {
+  const [release, setRelease] = useState<LatestRelease | null>(null);
+  const [hasFailed, setHasFailed] = useState(false);
 
   useEffect(() => {
-    const os = detectPlatform();
-    setDetected(os as PlatformKey);
-    setFilter(os);
-    setCpu(detectCpu());
+    const controller = new AbortController();
+    fetchLatestRelease(controller.signal).then(setRelease, (error: unknown) => {
+      if (controller.signal.aborted) return;
+      console.error("Failed to find the latest release:", error);
+      setHasFailed(true);
+    });
+    return () => controller.abort();
   }, []);
 
-  const detectedPlatform = platforms.find((p) => p.key === detected);
-  const visiblePlatforms = filter === "all" ? platforms : platforms.filter((p) => p.key === filter);
-  const primaryDownload = PRIMARY_DOWNLOADS[detected][cpu];
+  return { release, hasFailed };
+}
 
-  const installersForPlatform = (platform: PlatformKey): Installer[] =>
-    SUPABASE_INSTALLERS[platform];
+export default function DownloadPage() {
+  const { release, hasFailed } = useLatestRelease();
+  const [detected] = useState(detectPlatform);
+  const [filter, setFilter] = useState<PlatformFilter>(detected);
+
+  const installersFor = (platform: PlatformKey) =>
+    release?.installers.filter((installer) => installer.platform === platform) ?? [];
+
+  const detectedInstallers = installersFor(detected);
+  const cpu = detectCpu();
+  const primary = detectedInstallers.find((installer) => installer.cpu === cpu) ?? detectedInstallers[0];
+  const detectedPlatform = platforms.find((p) => p.key === detected);
+  const DetectedIcon = detectedPlatform?.icon;
+  const visiblePlatforms = filter === "all" ? platforms : platforms.filter((p) => p.key === filter);
 
   return (
     <div className="relative">
       <div className="relative flex min-h-[600px] flex-col items-center justify-center overflow-hidden rounded-b-3xl border border-outline border-t-0 text-center glow">
         <div className="absolute inset-0 z-[-1] overflow-hidden">
-          <GradientWaves
-            horizonColor="#5227FF"
-            waveColor="#FF9FFC"
-            crestColor="#FFFFFF"
-            speed={0.4}
-            amplitude={2.5}
-            waveScale={0.6}
-            waveRatio={0.9}
-            swell={35}
-            turbulence={20}
-            tilt={1.11}
-            zoom={1}
-            height={5.5}
-            fogDepth={15}
-            detail="medium"
-            brightness={1}
-            opacity={1}
-            mouseInteraction
-            parallaxStrength={0.5}
-            grain
-            grainIntensity={0.05}
-            onReady={markBackgroundReady}
-          />
+          <GradientWaves />
         </div>
 
         <div className="relative z-10 mx-auto w-full max-w-6xl px-6 py-12 pointer-events-auto">
@@ -197,19 +119,14 @@ export default function DownloadPage() {
             question, and let the local agent plan and run your commands.
           </p>
           <p className="mt-4 text-[13px] text-on-surface-variant">
-            Current release: v{SUPABASE_RELEASE_VERSION}
+            {release ? `Current release: v${release.version}` : hasFailed ? "The installers could not be listed here." : "Looking for the latest release…"}
           </p>
-          {detectedPlatform && (() => {
-            const DetectedIcon = detectedPlatform.icon;
-            return (
-              <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
-                <AuroraButton href={primaryDownload} external>
-                  <DetectedIcon size={16} className="text-white mr-2" />
-                  Download for {detectedPlatform.name}
-                </AuroraButton>
-              </div>
-            );
-          })()}
+          <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
+            <AuroraButton href={primary?.url ?? RELEASES_URL} external>
+              {DetectedIcon && <DetectedIcon size={16} className="text-white mr-2" />}
+              {primary ? `Download for ${detectedPlatform?.name}` : "Download from GitHub"}
+            </AuroraButton>
+          </div>
         </div>
       </div>
 
@@ -237,7 +154,7 @@ export default function DownloadPage() {
         <div className="mt-8 space-y-12">
           {visiblePlatforms.map((platform) => {
             const BrandIcon = platform.icon;
-            const files = installersForPlatform(platform.key);
+            const files = installersFor(platform.key);
 
             return (
               <section key={platform.key}>
@@ -274,7 +191,7 @@ export default function DownloadPage() {
                           {inst.name}
                         </span>
                         <span className="mt-1 block text-[12px] text-on-surface-variant">
-                          {inst.size ?? "—"}
+                          {formatSize(inst.size)}
                         </span>
                       </div>
                     </a>

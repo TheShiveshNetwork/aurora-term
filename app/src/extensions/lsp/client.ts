@@ -1,18 +1,20 @@
-import type { Extension, Text } from "@codemirror/state";
-import type { LSPClient as LspClientType, LSPPlugin } from "@codemirror/lsp-client";
+import { type Extension, Prec, type Text } from "@codemirror/state";
+import type { LSPClient as LspClientType } from "@codemirror/lsp-client";
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { EditorView, keymap } from "@codemirror/view";
 import { tauriTransport } from "./transport";
-import { pathToUri, uriToPath, languageIdFromPath } from "./languageId";
+import { pathToUri, uriToPath } from "./languageId";
+import { type DefinitionResult, type Location, type Range, toLocations } from "./protocol";
 import { runCodeActions } from "./codeActions";
 import { lspClickable } from "./clickable";
-import { openFileInApp } from "../../lib/openFileRef";
+import { openFile } from "../../lib/tabs";
 import { system } from "../../lib/ipc";
 import { useLoaderStore } from "../../stores/useLoaderStore";
-import { notify } from "../../lib/notify";
+import { notifyError } from "../../lib/notify";
 import { centerOnRange } from "../../lib/editorScroll";
-import { pathsEqual } from "../../lib/fileUtils";
+import { pathsEqual } from "../../lib/paths";
 
 // One connected client per `(language, project root)` server. The heavy
 // `@codemirror/lsp-client` package is dynamically imported here so it lands in
@@ -28,64 +30,51 @@ const activeServers = new Set<string>();
 // below can reach the library's `jumpToDefinition`/`LSPPlugin` at runtime.
 let lspMod: typeof import("@codemirror/lsp-client") | null = null;
 
-// ── Single `lsp-message` channel routing ──────────────────────────────────────
-// `server_key` carries `|` and Windows path separators, which are illegal in
-// Tauri event names, so we cannot open one channel per server. Instead every
-// server message (and server-loss notification) is emitted on one `lsp-message`
-// channel carrying the full payload; this module registers a single listener
-// and dispatches by `server_key`.
-interface LspIncomingPayload {
-  language_id: string;
-  server_key: string;
-  message: string;
-  closed: boolean;
-}
+// The server keys contain `|` and path separators, which are illegal in Tauri
+// event names. So all servers share the `lsp-message` event.
+type LspEvent = { server_key: string } & (
+  | { type: "message"; message: string }
+  // The server died. The backend refuses to start one that keeps crashing.
+  | { type: "crashed" }
+  // The server was stopped to save memory.
+  | { type: "evicted" }
+);
 
 const messageHandlers = new Map<string, Set<(msg: string) => void>>();
-let globalLspListener: UnlistenFn | null = null;
-let lspListenerPromise: Promise<UnlistenFn> | null = null;
+let lspListener: Promise<UnlistenFn> | null = null;
 
-// Views (one per open file tab) that should re-establish LSP when their server
-// drops, keyed by `server_key`. Registered by `connectLanguage` so the backend's
-// crash-relaunch cycle transparently restores a fresh, initialized client on the
-// *already-open* editor without the user having to reopen the file. Throttled
-// per server so a server that keeps dying during its restart window doesn't spin
-// a reconnect loop (the backend bounds restarts to `MAX_RESTARTS`, after which
-// it walks back down to Lezer linting anyway).
+// Per server, how each open editor connects to it again.
 const reconnectHandlers = new Map<string, Set<() => void>>();
-const reconnectLocks = new Map<string, number>();
-const RECONNECT_THROTTLE_MS = 3000;
+// Servers that start again once one of their editors is used.
+const evictedServers = new Set<string>();
 
 export function registerLspReconnect(serverKey: string, fn: () => void): () => void {
-  let set = reconnectHandlers.get(serverKey);
-  if (!set) {
-    set = new Set();
-    reconnectHandlers.set(serverKey, set);
-  }
-  set.add(fn);
+  const handlers = reconnectHandlers.get(serverKey) ?? new Set();
+  reconnectHandlers.set(serverKey, handlers);
+  handlers.add(fn);
   return () => {
-    if (!set) return;
-    set.delete(fn);
-    if (set.size === 0) reconnectHandlers.delete(serverKey);
+    handlers.delete(fn);
+    if (handlers.size === 0) reconnectHandlers.delete(serverKey);
   };
 }
 
-export function ensureLspListener(): Promise<void> {
-  if (globalLspListener) return Promise.resolve();
-  if (!lspListenerPromise) {
-    lspListenerPromise = listen<LspIncomingPayload>("lsp-message", (ev) => {
-      const p = ev.payload;
-      if (p.closed) {
-        handleServerClosed(p.server_key);
-        return;
-      }
-      const handlers = messageHandlers.get(p.server_key);
-      if (handlers) handlers.forEach((h) => h(p.message));
-    });
-  }
-  return lspListenerPromise.then((fn) => {
-    globalLspListener = fn;
+function ensureLspListener(): Promise<UnlistenFn> {
+  lspListener ??= getCurrentWebviewWindow().listen<LspEvent>("lsp-message", ({ payload }) => {
+    const serverKey = payload.server_key;
+    switch (payload.type) {
+      case "message":
+        messageHandlers.get(serverKey)?.forEach((handler) => handler(payload.message));
+        break;
+      case "crashed":
+        handleServerClosed(serverKey);
+        break;
+      case "evicted":
+        dropClient(serverKey);
+        evictedServers.add(serverKey);
+        break;
+    }
   });
+  return lspListener;
 }
 
 export function registerLspHandler(serverKey: string, handler: (msg: string) => void): void {
@@ -104,32 +93,25 @@ export function unregisterLspHandler(serverKey: string, handler: (msg: string) =
   if (set.size === 0) messageHandlers.delete(serverKey);
 }
 
-// Drop a client when its server is gone so the editor falls back to the lighter
-// Lezer linter instead of hanging on a dead pipe. Then give any still-open views
-// a chance to reconnect to the backend's (relaunched) process: the backend keeps
-// the same `server_key` alive across crash restarts, so `connectLanguage` will
-// run a fresh `initialize` handshake against the new process. Throttled so a
-// server that is mid-restart isn't pummeled with reconnect attempts.
-export function handleServerClosed(serverKey: string): void {
-  const promise = clients.get(serverKey);
+function dropClient(serverKey: string): void {
+  const client = clients.get(serverKey);
   clients.delete(serverKey);
   activeServers.delete(serverKey);
   messageHandlers.delete(serverKey);
-  if (promise) promise.then((c) => c.disconnect()).catch(() => {});
+  client?.then((c) => c.disconnect()).catch(() => {});
+}
 
-  const handlers = reconnectHandlers.get(serverKey);
-  if (!handlers || handlers.size === 0) return;
-  const now = Date.now();
-  const last = reconnectLocks.get(serverKey) ?? 0;
-  if (now - last < RECONNECT_THROTTLE_MS) return;
-  reconnectLocks.set(serverKey, now);
-  handlers.forEach((fn) => {
-    try {
-      fn();
-    } catch (e) {
-      console.error(`[LSP] reconnect handler failed for ${serverKey}:`, e);
-    }
-  });
+function reconnect(serverKey: string): void {
+  evictedServers.delete(serverKey);
+  reconnectHandlers.get(serverKey)?.forEach((handler) => handler());
+}
+
+/** Replace the client of a dead server by one for a new server process. */
+export function handleServerClosed(serverKey: string): void {
+  // A crash is noticed by its event and by each failed message.
+  if (!clients.has(serverKey)) return;
+  dropClient(serverKey);
+  reconnect(serverKey);
 }
 
 export function isLspActive(languageId: string): boolean {
@@ -155,7 +137,6 @@ async function getOrConnectClient(serverKey: string, rootUri: string): Promise<L
     lspMod = mod;
     const { AuroraWorkspace: WorkspaceImpl } = await import("./workspace");
 
-    const languageId = serverKey.split("|")[0];
     const client = new mod.LSPClient({
       rootUri,
       extensions: mod.languageServerExtensions(),
@@ -211,7 +192,6 @@ export async function connectLanguage(
       if (!(event.ctrlKey || event.metaKey)) return false;
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
       if (pos == null) return false;
-      console.debug("[LSP] ctrl/cmd+click at offset", pos);
       event.preventDefault();
       view.dispatch({ selection: { anchor: pos } });
       void gotoDefinitionAt(view);
@@ -219,69 +199,36 @@ export async function connectLanguage(
     },
   });
 
-  const codeActionKeymap = keymap.of([
-    { key: "Mod-.", run: (view) => lspCodeAction(view) },
-    { key: "Shift-Alt-o", run: (view) => lspOrganizeImports(view) },
-  ]);
-
-  // F12 jumps to definition through our own `gotoDefinitionAt` (which scrolls
-  // in-file and opens + scrolls for external files). The Ctrl/Cmd+click path is
-  // handled by `ctrlClick` above. `lspClickable` adds the underline/pointer
-  // affordance while the modifier is held.
-  const defKeymap = keymap.of([
-    { key: "F12", run: (view) => { void gotoDefinitionAt(view); return true; } },
-  ]);
+  // Before the keymap of the library, which opens definitions without scrolling
+  // to them. `lspClickable` shows what Ctrl+click would open.
+  const keys = Prec.high(
+    keymap.of([
+      { key: "Mod-.", run: lspCodeAction },
+      { key: "Shift-Alt-o", run: lspOrganizeImports },
+      {
+        key: "F12",
+        run: (view) => {
+          void gotoDefinitionAt(view);
+          return true;
+        },
+      },
+    ]),
+  );
+  const wakeServer = () => {
+    if (evictedServers.has(serverKey)) reconnect(serverKey);
+  };
+  const wakeOnUse = EditorView.domEventHandlers({ focus: wakeServer, keydown: wakeServer });
   onReady?.(serverKey);
-  return [client.plugin(uri, languageId), ctrlClick, codeActionKeymap, lspClickable(), defKeymap];
-}
-
-// Stop a language's servers (used on demand by settings/teardown if needed).
-export async function stopLanguage(languageId: string): Promise<void> {
-  const prefix = `${languageId}|`;
-  const keys = [...activeServers].filter((k) => k.startsWith(prefix));
-  for (const key of keys) {
-    await invoke("lsp_stop", { serverKey: key });
-    const promise = clients.get(key);
-    clients.delete(key);
-    activeServers.delete(key);
-    messageHandlers.delete(key);
-    if (promise) promise.then((c) => c.disconnect()).catch(() => {});
-  }
+  return [client.plugin(uri, languageId), wakeOnUse, ctrlClick, keys, lspClickable()];
 }
 
 export interface PeekResult {
   path: string;
-  uri: string;
-  languageId: string;
-  targetRange: { start: { line: number; character: number }; end: { line: number; character: number } };
+  range: Range;
   lines: { text: string; lineNumber: number; isTarget: boolean }[];
 }
 
-interface DefLocation {
-  uri: string;
-  range: { start: { line: number; character: number }; end: { line: number; character: number } };
-}
-
-// Normalize the loosely-typed `textDocument/definition` response (which may be a
-// single Location, a Location[], or a LocationLink[]) into a uniform shape.
-function normalizeDefinitions(res: any): DefLocation[] {
-  if (!res) return [];
-  const arr = Array.isArray(res) ? res : [res];
-  return arr
-    .filter(Boolean)
-    .map((r: any): DefLocation | null => {
-      if (r.targetUri) {
-        return { uri: r.targetUri, range: r.targetSelectionRange ?? r.targetRange };
-      }
-      if (r.uri) {
-        return { uri: r.uri, range: r.range };
-      }
-      return null;
-    })
-    .filter((r): r is DefLocation => r !== null);
-}
-
-function rangeToOffset(doc: Text, range: DefLocation["range"]): { from: number; to: number } {
+function rangeToOffset(doc: Text, range: Range): { from: number; to: number } {
   const startLine = Math.min(Math.max(1, range.start.line + 1), doc.lines);
   const endLine = Math.min(Math.max(1, range.end.line + 1), doc.lines);
   const startLineObj = doc.line(startLine);
@@ -291,129 +238,80 @@ function rangeToOffset(doc: Text, range: DefLocation["range"]): { from: number; 
   return { from, to: Math.max(to, from) };
 }
 
-// Ask the language server for the definition at the view's current cursor. Shares
-// the request plumbing between "go to" and "peek".
-//
-// We try `textDocument/definition` first, then fall back to `declaration` and
-// `typeDefinition`. Servers vary in which they implement (and some return an
-// empty result for one but not another), so the fallbacks make Ctrl+click /
-// F12 resilient across languages instead of silently doing nothing.
-async function requestDefinition(view: EditorView): Promise<DefLocation[]> {
-  if (!lspMod) return [];
-  const plugin = lspMod.LSPPlugin.get(view);
+/** Lines above and below the definition in a preview. */
+const PEEK_MARGIN = 12;
+
+/** Not every server knows all of these. */
+const DEFINITION_METHODS = ["textDocument/definition", "textDocument/declaration", "textDocument/typeDefinition"];
+
+/** Where the symbol at the cursor is defined, or null when the server does not know. */
+async function findDefinition(view: EditorView): Promise<Location | null> {
+  const plugin = lspMod?.LSPPlugin.get(view);
   if (!plugin) {
-    notify("Language server not ready", "error");
-    return [];
+    notifyError("Language server not ready");
+    return null;
   }
-  const client = plugin.client;
-  const currentUri = plugin.uri;
-  const pos = view.state.selection.main.head;
-  // The library requires pending edits to be flushed to the server before a
-  // manual request (its internal hover/completion paths do this automatically).
-  try {
-    client.sync();
-  } catch {
-    // Sync is best-effort; never let it block the definition request.
-  }
-  const position = plugin.toPosition(pos);
-  const params = { textDocument: { uri: currentUri }, position };
-  for (const method of [
-    "textDocument/definition",
-    "textDocument/declaration",
-    "textDocument/typeDefinition",
-  ]) {
+  plugin.client.sync();
+  const params = {
+    textDocument: { uri: plugin.uri },
+    position: plugin.toPosition(view.state.selection.main.head),
+  };
+  for (const method of DEFINITION_METHODS) {
     try {
-      const result = await client.request<any, any>(method, params);
-      const locs = normalizeDefinitions(result);
-      if (locs.length) {
-        console.debug(`[LSP] ${method} ->`, locs.length, "location(s)");
-        return locs;
-      }
-      console.debug(`[LSP] ${method} returned no locations`);
-    } catch (e: any) {
-      console.error(`[LSP] ${method} failed:`, e);
+      const [location] = toLocations(await plugin.client.request<object, DefinitionResult>(method, params));
+      if (location) return location;
+    } catch (error) {
+      console.warn(`[LSP] ${method} failed:`, error);
     }
   }
-  return [];
+  return null;
 }
 
-// Go to definition: if it lands in the current file, scroll to it (no new tab);
-// otherwise open the target file and scroll to the definition there (reusing an
-// existing tab for that file when one is already open).
+function isShownIn(view: EditorView, location: Location): boolean {
+  const uri = lspMod?.LSPPlugin.get(view)?.uri;
+  return uri !== undefined && pathsEqual(uriToPath(location.uri), uriToPath(uri));
+}
+
+/** Shows the definition of the symbol at the cursor, in another tab if it is in another file. */
 export async function gotoDefinitionAt(view: EditorView): Promise<void> {
-  // Mark a background operation so the status-bar spinner shows during the
-  // whole navigation (LSP request + file open / scroll). Counter-based, so the
-  // file's own LSP setup composes without flicker.
-  useLoaderStore.getState().start();
+  const { start, stop } = useLoaderStore.getState();
+  start();
   try {
-    const locs = await requestDefinition(view);
-    if (locs.length === 0) return;
-    const loc = locs[0];
-    if (!loc.range) {
-      console.debug("[LSP] definition has no range; skipping navigation");
-      return;
-    }
-    const currentUri = lspMod?.LSPPlugin.get(view)?.uri;
-    const sameFile = currentUri ? pathsEqual(uriToPath(loc.uri), uriToPath(currentUri)) : false;
-    if (sameFile) {
-      const { from, to } = rangeToOffset(view.state.doc, loc.range);
+    const location = await findDefinition(view);
+    if (!location) return;
+    if (isShownIn(view, location)) {
+      const { from, to } = rangeToOffset(view.state.doc, location.range);
       centerOnRange(view, from, to);
     } else {
-      openFileInApp(uriToPath(loc.uri), undefined, {
-        lineNumber: loc.range.start.line + 1,
-        matchStart: loc.range.start.character,
-        matchEnd: loc.range.end.character,
+      openFile(uriToPath(location.uri), {
+        lineNumber: location.range.start.line + 1,
+        matchStart: location.range.start.character,
+        matchEnd: location.range.end.character,
       });
     }
   } finally {
-    useLoaderStore.getState().stop();
+    stop();
   }
 }
 
-// Peek definition: returns the target file's path, the definition range, and a
-// window of its source lines (with the target lines marked) for an inline
-// preview. Returns null when there's nothing to show.
+/** The lines around a definition, for a preview. */
 export async function peekDefinition(view: EditorView): Promise<PeekResult | null> {
-  const locs = await requestDefinition(view);
-  if (locs.length === 0) return null;
-  const loc = locs[0];
-  const targetPath = uriToPath(loc.uri);
-  const languageId = languageIdFromPath(targetPath) ?? "";
+  const location = await findDefinition(view);
+  if (!location) return null;
+  const path = uriToPath(location.uri);
+  const text = isShownIn(view, location) ? view.state.doc.toString() : await system.readFileContent(path);
 
-  const currentUri = lspMod?.LSPPlugin.get(view)?.uri;
-  const sameFile = currentUri ? pathsEqual(targetPath, uriToPath(currentUri)) : false;
-  let text: string;
-  if (sameFile) {
-    text = view.state.doc.toString();
-  } else {
-    try {
-      text = await system.readFileContent(targetPath);
-    } catch {
-      notify(`Cannot read ${targetPath}`, "error");
-      return null;
-    }
-  }
-
-  const allLines = text.split("\n");
-  const pad = 12;
-  const targetStart = loc.range.start.line;
-  const targetEnd = loc.range.end.line;
-  const startIdx = Math.max(0, targetStart - pad);
-  const endIdx = Math.min(allLines.length - 1, targetEnd + pad);
-  const lines: PeekResult["lines"] = [];
-  for (let i = startIdx; i <= endIdx; i++) {
-    lines.push({
-      text: allLines[i] ?? "",
-      lineNumber: i + 1,
-      isTarget: i >= targetStart && i <= targetEnd,
-    });
-  }
-  return { path: targetPath, uri: loc.uri, languageId, targetRange: loc.range, lines };
-}
-
-export function lspGoToDefinition(view: EditorView): boolean {
-  void gotoDefinitionAt(view);
-  return true;
+  const { start, end } = location.range;
+  const first = Math.max(0, start.line - PEEK_MARGIN);
+  const lines = text
+    .split(/\r?\n/)
+    .slice(first, end.line + PEEK_MARGIN + 1)
+    .map((line, index) => ({
+      text: line,
+      lineNumber: first + index + 1,
+      isTarget: first + index >= start.line && first + index <= end.line,
+    }));
+  return { path, range: location.range, lines };
 }
 
 export function lspRenameSymbol(view: EditorView): boolean {
@@ -431,34 +329,22 @@ export function lspFormatDocument(view: EditorView): boolean {
 export function lspCodeAction(view: EditorView): boolean {
   const plugin = lspMod?.LSPPlugin.get(view);
   if (!plugin) return false;
-  void runCodeActions(view, plugin.client, plugin);
+  runCodeActions(view, plugin).catch(notifyError);
   return true;
 }
 
 export function lspOrganizeImports(view: EditorView): boolean {
   const plugin = lspMod?.LSPPlugin.get(view);
   if (!plugin) return false;
-  void runCodeActions(view, plugin.client, plugin, ["source.organizeImports"]);
+  runCodeActions(view, plugin, ["source.organizeImports"]).catch(notifyError);
   return true;
 }
 
-// HMR hygiene: when Vite hot-reloads this module during development, close any
-// live LSP clients and remove the single global `lsp-message` listener so they
-// don't pile up across reloads. The server process itself keeps running; the next
-// session re-opens documents cleanly (see AuroraWorkspace.openFile).
-const hot = (import.meta as any).hot;
-if (hot) {
-    hot.dispose(() => {
-    globalLspListener?.();
-    globalLspListener = null;
-    for (const pending of clients.values()) {
-      pending.then((c) => c.disconnect()).catch(() => {});
-    }
-    clients.clear();
-    activeServers.clear();
-    messageHandlers.clear();
-    reconnectHandlers.clear();
-    reconnectLocks.clear();
-    lspMod = null;
+// Vite replaces this module during development. The old one must let go of its
+// clients and its listener.
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    lspListener?.then((unlisten) => unlisten()).catch(() => {});
+    [...clients.keys()].forEach(dropClient);
   });
 }

@@ -1,39 +1,15 @@
-import Strands from "../backgrounds/LightStrands";
+import LightStrands from "../backgrounds/LightStrands";
 import WarpText from "../ui/WarpText";
 import { VideoPlayer } from "../ui/VideoPlayer";
-import { markBackgroundReady } from "../../lib/pageLoad";
-import { useExpectBackground } from "../../hooks/usePageAssets";
 
 const DEMO_WIDTH = 1920;
 const DEMO_HEIGHT = 1032;
 
 export function HeroSection() {
-  useExpectBackground();
-
   return (
     <section className="relative min-h-svh md:min-h-[800px]">
       <div className="absolute inset-x-0 top-0 h-full">
-        <Strands
-          colors={["#f96e16","#7C3AED","#06B6D4"]}
-          count={3}
-          speed={0.5}
-          amplitude={1}
-          waviness={1}
-          thickness={0.7}
-          glow={2.6}
-          taper={3}
-          spread={5}
-          intensity={1}
-          saturation={2.4}
-          opacity={.8}
-          scale={1.5}
-          glass={false}
-          refraction={1}
-          dispersion={4}
-          glassSize={1}
-          hueShift={0}
-          onReady={markBackgroundReady}
-        />
+        <LightStrands />
       </div>
       <div className="relative z-10">
         <div className="h-[400px] pt-20">

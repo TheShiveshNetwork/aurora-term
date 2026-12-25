@@ -11,7 +11,8 @@ import WebSocket from "ws";
 // Port of the WebView2 remote debugging port
 const DEBUG_PORT = process.env.TAURI_DEBUG_PORT || "9222";
 
-let ws = null;
+/** The connection to the webview, or the attempt to open one. */
+let connection = null;
 let messageId = 0;
 const pendingRequests = new Map();
 
@@ -20,80 +21,84 @@ async function getWebSocketDebuggerUrl() {
     const res = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`);
     if (!res.ok) throw new Error(`HTTP error ${res.status}`);
     const targets = await res.json();
-    
+
     // Find the page target (Tauri webview)
     const pageTarget = targets.find(t => t.type === "page" || t.url.includes("localhost"));
     if (pageTarget && pageTarget.webSocketDebuggerUrl) {
       return pageTarget.webSocketDebuggerUrl;
     }
-    
+
     // Fallback: use first target with a ws debugger url
     const anyTarget = targets.find(t => t.webSocketDebuggerUrl);
     if (anyTarget) return anyTarget.webSocketDebuggerUrl;
-    
+
     throw new Error("No debugging targets found");
   } catch (err) {
     throw new Error(`Failed to fetch targets from WebView2 remote debugging port ${DEBUG_PORT}: ${err.message}`);
   }
 }
 
-async function connectToWebView() {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    return ws;
-  }
+async function connect() {
+  const socket = new WebSocket(await getWebSocketDebuggerUrl());
 
-  const url = await getWebSocketDebuggerUrl();
-  console.error(`Connecting to WebView2 DevTools Protocol at: ${url}`);
+  socket.on("message", (data) => {
+    const response = JSON.parse(data.toString());
+    const request = pendingRequests.get(response.id);
+    if (!request) return;
+    pendingRequests.delete(response.id);
+    if (response.error) request.reject(new Error(response.error.message));
+    else request.resolve(response.result);
+  });
 
-  ws = new WebSocket(url);
+  socket.on("close", () => {
+    connection = null;
+    for (const { reject } of pendingRequests.values()) reject(new Error("The app was closed"));
+    pendingRequests.clear();
+  });
 
+  await new Promise((resolve, reject) => {
+    socket.on("open", resolve);
+    socket.on("error", reject);
+  });
+  return socket;
+}
+
+async function sendCdpCommand(method, params = {}) {
+  connection ??= connect().catch((error) => {
+    connection = null;
+    throw error;
+  });
+  const socket = await connection;
   return new Promise((resolve, reject) => {
-    ws.on("open", () => {
-      // Enable Page domain for screenshots
-      sendCdpCommand("Page.enable");
-      resolve(ws);
-    });
-
-    ws.on("message", (data) => {
-      try {
-        const response = JSON.parse(data.toString());
-        if (response.id !== undefined && pendingRequests.has(response.id)) {
-          const { resolve, reject } = pendingRequests.get(response.id);
-          pendingRequests.delete(response.id);
-          if (response.error) {
-            reject(new Error(response.error.message || JSON.stringify(response.error)));
-          } else {
-            resolve(response.result);
-          }
-        }
-      } catch (err) {
-        console.error("Error parsing CDP message:", err);
-      }
-    });
-
-    ws.on("error", (err) => {
-      console.error("CDP WebSocket error:", err);
-      reject(err);
-    });
-
-    ws.on("close", () => {
-      console.error("CDP WebSocket connection closed");
-      ws = null;
-    });
+    const id = ++messageId;
+    pendingRequests.set(id, { resolve, reject });
+    socket.send(JSON.stringify({ id, method, params }));
   });
 }
 
-function sendCdpCommand(method, params = {}) {
-  return new Promise(async (resolve, reject) => {
-    try {
-      const activeWs = await connectToWebView();
-      const id = ++messageId;
-      pendingRequests.set(id, { resolve, reject });
-      activeWs.send(JSON.stringify({ id, method, params }));
-    } catch (err) {
-      reject(err);
-    }
+/** Runs JavaScript in the page, and returns what it evaluates to. */
+async function evaluate(expression) {
+  const { result, exceptionDetails } = await sendCdpCommand("Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
   });
+  if (exceptionDetails) {
+    throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+  }
+  return result.value;
+}
+
+function onElement(selector, action) {
+  return evaluate(`(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    if (!element) throw new Error("Element not found");
+    return ${action};
+  })()`);
+}
+
+function text(value) {
+  return { content: [{ type: "text", text: value }] };
 }
 
 // Create the MCP Server
@@ -154,7 +159,7 @@ const TOOLS = [
   },
   {
     name: "take_screenshot",
-    description: "Capture a screenshot of the Tauri app window as a Base64-encoded PNG image.",
+    description: "Capture a screenshot of the Tauri app window as a PNG image.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -166,138 +171,29 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   return { tools: TOOLS };
 });
 
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
-
-  try {
-    switch (name) {
-      case "eval_js": {
-        const result = await sendCdpCommand("Runtime.evaluate", {
-          expression: args.expression,
-          returnByValue: true,
-        });
-        
-        if (result.exceptionDetails) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Exception: ${result.exceptionDetails.exception?.description || "Unknown error"}`,
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(result.result?.value ?? result.result),
-            },
-          ],
-        };
-      }
-
-      case "click_selector": {
-        const jsCode = `
-          (() => {
-            const el = document.querySelector(${JSON.stringify(args.selector)});
-            if (!el) throw new Error("Element not found");
-            el.click();
-            return "Clicked element successfully";
-          })()
-        `;
-        const result = await sendCdpCommand("Runtime.evaluate", {
-          expression: jsCode,
-          returnByValue: true,
-        });
-
-        if (result.exceptionDetails) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Error clicking element: ${result.exceptionDetails.exception?.description || "Unknown error"}`,
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        return {
-          content: [
-            {
-              type: "text",
-              text: result.result?.value || "Success",
-            },
-          ],
-        };
-      }
-
-      case "get_dom": {
-        const selector = args.selector || "body";
-        const jsCode = `
-          (() => {
-            const el = document.querySelector(${JSON.stringify(selector)});
-            return el ? el.outerHTML : "Element not found";
-          })()
-        `;
-        const result = await sendCdpCommand("Runtime.evaluate", {
-          expression: jsCode,
-          returnByValue: true,
-        });
-
-        if (result.exceptionDetails) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Error retrieving DOM: ${result.exceptionDetails.exception?.description || "Unknown error"}`,
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        return {
-          content: [
-            {
-              type: "text",
-              text: result.result?.value || "Element not found",
-            },
-          ],
-        };
-      }
-
-      case "take_screenshot": {
-        const result = await sendCdpCommand("Page.captureScreenshot", {
-          format: "png",
-        });
-
-        return {
-          content: [
-            {
-              type: "text",
-              text: result.data, // base64 encoded PNG
-            },
-          ],
-        };
-      }
-
-      default:
-        throw new Error(`Unknown tool: ${name}`);
+async function callTool(name, args) {
+  switch (name) {
+    case "eval_js":
+      return text(JSON.stringify(await evaluate(args.expression)) ?? "undefined");
+    case "click_selector":
+      await onElement(args.selector, "element.click()");
+      return text("Clicked the element");
+    case "get_dom":
+      return text(await onElement(args.selector || "body", "element.outerHTML"));
+    case "take_screenshot": {
+      const { data } = await sendCdpCommand("Page.captureScreenshot", { format: "png" });
+      return { content: [{ type: "image", data, mimeType: "image/png" }] };
     }
-  } catch (err) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Error executing tool '${name}': ${err.message}`,
-        },
-      ],
-      isError: true,
-    };
+    default:
+      throw new Error("Unknown tool");
+  }
+}
+
+server.setRequestHandler(CallToolRequestSchema, async ({ params: { name, arguments: args = {} } }) => {
+  try {
+    return await callTool(name, args);
+  } catch (error) {
+    return { ...text(`${name} failed: ${error.message}`), isError: true };
   }
 });
 

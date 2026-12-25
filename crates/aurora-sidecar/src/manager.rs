@@ -1,263 +1,204 @@
-//! SidecarManager: spawn, health check, and kill the aurora-agent sidecar process.
+use std::net::TcpListener;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use std::path::PathBuf;
+use aurora_core::AppError;
+use tokio::process::Child;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
-use aurora_core::AppError;
+use tokio::task::JoinHandle;
 
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
+use crate::client::SidecarClient;
+use crate::launch::agent_command;
 
-pub struct SidecarManager {
-    kill_sender: tokio::sync::Mutex<Option<oneshot::Sender<()>>>,
-    port: Option<u16>,
-    config_path: Option<PathBuf>,
-    child_pid: Option<u32>,
+/// In development the agent is compiled on start, which takes a while.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The agent reads the token it must require from every request here.
+const TOKEN_VARIABLE: &str = "AURORA_AGENT_TOKEN";
+
+struct Running {
+    client: SidecarClient,
+    stop: oneshot::Sender<()>,
+    supervisor: JoinHandle<()>,
 }
 
-impl Default for SidecarManager {
-    fn default() -> Self {
-        Self::new()
-    }
+type RunningSlot = Arc<Mutex<Option<Running>>>;
+
+/// Owns the one agent process that all windows share.
+pub struct SidecarManager {
+    http: reqwest::Client,
+    /// Held while the agent starts, so requests made meanwhile wait for it.
+    starting: tokio::sync::Mutex<()>,
+    running: RunningSlot,
+    crashed: UnboundedSender<()>,
 }
 
 impl SidecarManager {
-    pub fn new() -> Self {
-        Self {
-            kill_sender: tokio::sync::Mutex::new(None),
-            port: None,
-            config_path: None,
-            child_pid: None,
+    /// `crashed` is notified whenever the agent fails to start or dies.
+    pub fn new(crashed: UnboundedSender<()>) -> Result<Self, AppError> {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .map_err(|e| AppError::Sidecar(format!("Failed to create the HTTP client: {e}")))?;
+        Ok(Self {
+            http,
+            starting: tokio::sync::Mutex::new(()),
+            running: RunningSlot::default(),
+            crashed,
+        })
+    }
+
+    /// A client for the running agent, waiting for it if it is still starting.
+    pub async fn client(&self) -> Result<SidecarClient, AppError> {
+        let _starting = self.starting.lock().await;
+        self.current_client()
+            .ok_or_else(|| AppError::Sidecar("aurora-agent is not running".to_string()))
+    }
+
+    /// Start the agent and wait until it answers. Does nothing if it runs.
+    pub async fn start(&self, environment: &[(String, String)]) -> Result<(), AppError> {
+        let _starting = self.starting.lock().await;
+        if self.current_client().is_some() {
+            return Ok(());
         }
-    }
-
-    /// Retrieve the running port of the sidecar.
-    pub fn port(&self) -> Option<u16> {
-        self.port
-    }
-
-    /// Whether a sidecar child process is currently tracked as running.
-    /// Used to guarantee a single shared agent per app (no duplicate sessions
-    /// spawned for separate windows, which would waste memory).
-    pub fn is_running(&self) -> bool {
-        self.child_pid.is_some()
-    }
-
-    /// Spawn the aurora-agent sidecar process.
-    pub async fn spawn(
-        &mut self,
-        crashed_sender: UnboundedSender<()>,
-        envs: Vec<(String, String)>,
-    ) -> Result<u16, AppError> {
-        // Signal any previous monitor and terminate existing process
-        self.kill().await?;
-
-        let port = self.find_free_port()?;
-
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        const TARGET_TRIPLE: &str = "x86_64-pc-windows-msvc";
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        const TARGET_TRIPLE: &str = "x86_64-apple-darwin";
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        const TARGET_TRIPLE: &str = "aarch64-apple-darwin";
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        const TARGET_TRIPLE: &str = "x86_64-unknown-linux-gnu";
-        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-        const TARGET_TRIPLE: &str = "aarch64-unknown-linux-gnu";
-        #[cfg(not(any(
-            all(target_os = "windows", target_arch = "x86_64"),
-            all(target_os = "macos", target_arch = "x86_64"),
-            all(target_os = "macos", target_arch = "aarch64"),
-            all(target_os = "linux", target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "aarch64")
-        )))]
-        const TARGET_TRIPLE: &str = "unknown";
-
-        let workspace_root = find_workspace_root();
-        
-        let mut cmd = if let Some(root) = workspace_root.filter(|_| cfg!(debug_assertions)) {
-            #[cfg(target_os = "windows")]
-            {
-                let mut c = tokio::process::Command::new("cmd");
-                c.args(["/c", "pnpm", "--dir", "packages/aurora-agent", "dev", "--port", &port.to_string()]);
-                c.current_dir(root);
-                c.as_std_mut().creation_flags(0x08000000 | 0x00000008); // CREATE_NO_WINDOW | DETACHED_PROCESS
-                c
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let mut c = tokio::process::Command::new("pnpm");
-                c.args(["--dir", "packages/aurora-agent", "dev", "--port", &port.to_string()]);
-                c.current_dir(root);
-                c
-            }
-        } else {
-            let mut exe_path = std::env::current_exe().map_err(|e| AppError::Sidecar(format!("Failed to get current executable path: {}", e)))?;
-            exe_path.pop(); // get directory containing the executable
-            
-            let base_name = "aurora-agent";
-            let triple_name = format!("{}-{}", base_name, TARGET_TRIPLE);
-            
-            #[cfg(target_os = "windows")]
-            let (base_name_ext, triple_name_ext) = (format!("{}.exe", base_name), format!("{}.exe", triple_name));
-            #[cfg(not(target_os = "windows"))]
-            let (base_name_ext, triple_name_ext) = (base_name.to_string(), triple_name);
-            
-            let base_path = exe_path.join(&base_name_ext);
-            let triple_path = exe_path.join(&triple_name_ext);
-            
-            let sidecar_path = if base_path.exists() {
-                base_path
-            } else if triple_path.exists() {
-                triple_path
-            } else {
-                return Err(AppError::Sidecar(format!(
-                    "Compiled sidecar binary not found (looked for {:?} and {:?})",
-                    base_path, triple_path
-                )));
-            };
-            
-            let mut c = tokio::process::Command::new(sidecar_path);
-            c.args(["--port", &port.to_string()]);
-            #[cfg(target_os = "windows")]
-            c.as_std_mut().creation_flags(0x08000000 | 0x00000008); // CREATE_NO_WINDOW | DETACHED_PROCESS
-            c
+        let result = match self.spawn(environment) {
+            Ok(client) => self.wait_until_healthy(&client).await,
+            Err(e) => Err(e),
         };
-
-        for (k, v) in &envs {
-            cmd.env(k, v);
+        if result.is_err() {
+            self.stop().await;
+            let _ = self.crashed.send(());
         }
-
-        // Route stdout/stderr based on build profile:
-        //   dev  → inherit (logs reach the parent terminal with colors via LOG_PRETTY=1)
-        //   prod → null    (sidecar manages its own file via LOG_FILE_PATH env var)
-        if cfg!(debug_assertions) {
-            cmd.stdout(std::process::Stdio::inherit());
-            cmd.stderr(std::process::Stdio::inherit());
-        } else {
-            cmd.stdout(std::process::Stdio::null());
-            cmd.stderr(std::process::Stdio::null());
-        }
-
-        let child = cmd.spawn()
-            .map_err(|e| AppError::Sidecar(format!("Failed to spawn aurora-agent serve: {}", e)))?;
-
-        self.child_pid = child.id();
-        self.port = Some(port);
-        self.config_path = None;
-
-        // Start background crash monitoring (event-driven, no polling)
-        let kill_sender = crate::monitor::start_monitor(child, crashed_sender);
-        {
-            let mut lock = self.kill_sender.lock().await;
-            *lock = Some(kill_sender);
-        }
-
-        // Perform health check loop. Give the agent generous time to come up:
-        // `tsx` in dev (cold compile) and first-run startup in prod can both
-        // exceed a few seconds. A too-short window here used to kill a still-booting
-        // agent and surface "aurora-agent is not running" even though it would have
-        // been fine. Cap at ~15s so a genuinely dead agent still fails fast.
-        let client = reqwest::Client::new();
-        let health_url = format!("http://127.0.0.1:{}/global/health", port);
-        let mut healthy = false;
-
-        for _ in 0..60 {
-            tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
-            let req = client.get(&health_url).timeout(tokio::time::Duration::from_secs(2));
-            if let Ok(resp) = req.send().await {
-                if resp.status().is_success() {
-                    healthy = true;
-                    break;
-                }
-            }
-        }
-
-        if !healthy {
-            self.kill().await?;
-            return Err(AppError::Sidecar("aurora-agent server health check timed out".to_string()));
-        }
-
-        Ok(port)
+        result
     }
 
-    /// Check if the sidecar is healthy.
-    pub async fn health_check(&self) -> Result<bool, AppError> {
-        let port = match self.port {
-            Some(p) => p,
-            None => return Ok(false),
+    /// Stop the agent and everything it started.
+    pub async fn stop(&self) {
+        let running = lock(&self.running).take();
+        if let Some(running) = running {
+            let _ = running.stop.send(());
+            let _ = running.supervisor.await;
+        }
+    }
+
+    fn current_client(&self) -> Option<SidecarClient> {
+        lock(&self.running)
+            .as_ref()
+            .map(|running| running.client.clone())
+    }
+
+    fn spawn(&self, environment: &[(String, String)]) -> Result<SidecarClient, AppError> {
+        let port = free_port()?;
+        let token = uuid::Uuid::new_v4().to_string();
+        let client = SidecarClient::new(self.http.clone(), port, token.clone())?;
+
+        let mut command = agent_command(port)?;
+        command
+            .envs(environment.iter().map(|(key, value)| (key, value)))
+            .env(TOKEN_VARIABLE, token)
+            // The agent ends when this pipe closes, which happens even if the
+            // app is killed and cannot stop it.
+            .stdin(Stdio::piped())
+            .kill_on_drop(true);
+        // A bundled agent writes its own log file.
+        if !cfg!(debug_assertions) {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+        aurora_process::run_in_background(command.as_std_mut());
+        let child = command
+            .spawn()
+            .map_err(|e| AppError::Sidecar(format!("Failed to start aurora-agent: {e}")))?;
+
+        // Locked until the process is registered, so the supervisor cannot look
+        // for it too early.
+        let mut running = lock(&self.running);
+        let (stop, stop_requested) = oneshot::channel();
+        let supervisor = tokio::spawn(supervise(
+            child,
+            client.token().to_string(),
+            stop_requested,
+            self.running.clone(),
+            self.crashed.clone(),
+        ));
+        *running = Some(Running {
+            client: client.clone(),
+            stop,
+            supervisor,
+        });
+        Ok(client)
+    }
+
+    async fn wait_until_healthy(&self, client: &SidecarClient) -> Result<(), AppError> {
+        let healthy = async {
+            while self.current_client().is_some() {
+                let health =
+                    client.get::<serde_json::Value>(&["global", "health"], &[], HEALTH_TIMEOUT);
+                if health.await.is_ok() {
+                    return Ok(());
+                }
+                tokio::time::sleep(HEALTH_POLL_INTERVAL).await;
+            }
+            Err(AppError::Sidecar(
+                "aurora-agent exited while starting".to_string(),
+            ))
         };
-
-        let client = reqwest::Client::new();
-        let health_url = format!("http://127.0.0.1:{}/global/health", port);
-
-        match client.get(&health_url).send().await {
-            Ok(resp) => Ok(resp.status().is_success()),
-            Err(_) => Ok(false),
-        }
-    }
-
-    /// Kill the sidecar process by signalling the monitor (which owns the child).
-    pub async fn kill(&mut self) -> Result<(), AppError> {
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(pid) = self.child_pid.take() {
-                let mut kill_cmd = std::process::Command::new("taskkill");
-                kill_cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
-                kill_cmd.stdout(std::process::Stdio::null());
-                kill_cmd.stderr(std::process::Stdio::null());
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    kill_cmd.creation_flags(0x08000000 | 0x00000008); // CREATE_NO_WINDOW | DETACHED_PROCESS
-                }
-                let _ = kill_cmd.status();
-            }
-        }
-        {
-            let mut lock = self.kill_sender.lock().await;
-            if let Some(sender) = lock.take() {
-                let _ = sender.send(());
-            }
-        }
-        self.port = None;
-        if let Some(path) = self.config_path.take() {
-            let _ = std::fs::remove_file(path);
-        }
-        Ok(())
-    }
-
-    /// Find an available port dynamically by binding to port 0.
-    fn find_free_port(&self) -> Result<u16, AppError> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")
-            .map_err(|e| AppError::Sidecar(format!("Failed to find free port: {}", e)))?;
-        let port = listener.local_addr()
-            .map_err(|e| AppError::Sidecar(format!("Failed to get local address: {}", e)))?
-            .port();
-        Ok(port)
+        tokio::time::timeout(STARTUP_TIMEOUT, healthy)
+            .await
+            .unwrap_or_else(|_| {
+                Err(AppError::Sidecar(
+                    "aurora-agent did not become healthy in time".to_string(),
+                ))
+            })
     }
 }
 
-impl Drop for SidecarManager {
-    fn drop(&mut self) {
-        if let Ok(mut lock) = self.kill_sender.try_lock() {
-            drop(lock.take());
+/// Wait for the agent to exit or for a request to stop it. An unexpected exit
+/// clears the slot, so the agent can be started again.
+async fn supervise(
+    mut child: Child,
+    token: String,
+    stop_requested: oneshot::Receiver<()>,
+    slot: RunningSlot,
+    crashed: UnboundedSender<()>,
+) {
+    // Waiting would close it otherwise.
+    let _lifeline = child.stdin.take();
+    let exit = tokio::select! {
+        exit = child.wait() => exit,
+        _ = stop_requested => {
+            if let Err(e) = aurora_process::kill_tree(&mut child).await {
+                tracing::error!("Failed to stop aurora-agent: {e}");
+            }
+            return;
         }
-        if let Some(path) = self.config_path.take() {
-            let _ = std::fs::remove_file(path);
-        }
+    };
+    match exit {
+        Ok(status) => tracing::warn!("aurora-agent exited unexpectedly: {status}"),
+        Err(e) => tracing::error!("Failed to wait for aurora-agent: {e}"),
+    }
+    let mut running = lock(&slot);
+    if running
+        .as_ref()
+        .is_some_and(|running| running.client.token() == token)
+    {
+        *running = None;
+        let _ = crashed.send(());
     }
 }
 
-fn find_workspace_root() -> Option<PathBuf> {
-    let mut current = std::env::current_dir().ok()?;
-    loop {
-        if current.join("pnpm-workspace.yaml").exists() {
-            return Some(current);
-        }
-        if !current.pop() {
-            break;
-        }
-    }
-    None
+fn lock(slot: &RunningSlot) -> MutexGuard<'_, Option<Running>> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn free_port() -> Result<u16, AppError> {
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .map_err(|e| AppError::Sidecar(format!("Failed to find a free port: {e}")))
 }

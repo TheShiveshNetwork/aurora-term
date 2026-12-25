@@ -1,11 +1,8 @@
-import React, { useContext } from "react";
-import { SettingsContext, FieldRow } from "./SettingsShared";
+import { useSettings, FieldRow } from "./SettingsShared";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
 
 export default function PermissionsSettingsView() {
-  const context = useContext(SettingsContext);
-  if (!context) return null;
-  const { draft, updateDraft } = context;
+  const { draft, updateDraft } = useSettings();
 
   return (
     <div className="space-y-6 text-sm" id="setting-permissions">

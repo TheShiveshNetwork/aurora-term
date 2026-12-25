@@ -8,11 +8,18 @@ export interface Tab {
   cwd?: string;
   filePath?: string;
   dirty?: boolean;
+  /** The text in the editor, always with `\n` line endings. */
   fileContent?: string;
+  /** The text on disk, as far as the editor knows. */
+  savedContent?: string;
+  /** What the file on disk uses. */
+  lineEnding?: "\n" | "\r\n";
   diffOldContent?: string;
   diffNewContent?: string;
   diffContent?: string;
   diffCommitHash?: string;
+  /** The agent session that proposes this diff and waits for an answer. */
+  agentSessionId?: string;
   created_at: number;
   pinned?: boolean;
   missing?: boolean;

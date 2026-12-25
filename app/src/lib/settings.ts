@@ -1,52 +1,39 @@
-import { getAllWebviewWindows, WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { emitTo } from "@tauri-apps/api/event";
+import { focusWindow, openChildWindow } from "./windows";
+
+export type SettingsSection = "general" | "agent" | "user" | "about";
 
 export interface SettingsTarget {
-  section: string;
+  section: SettingsSection;
   sub: string;
+  /** The id of the setting to scroll to. */
   element?: string;
 }
 
+export const SHOW_SETTING_EVENT = "show-setting";
+/** Tells the main windows, where the user works, that settings could not be saved. */
+export const SETTINGS_ERROR_EVENT = "aurora:settings-error";
+
+const LABEL = "settings";
+
 export async function openSettingsWindow(target?: SettingsTarget) {
-  const all = await getAllWebviewWindows();
-  const existing = all.find((w) => w.label === "settings");
-
-  if (existing) {
-    if (target) {
-      await (existing as any).eval(`window.__settingsNavigate(${JSON.stringify(target)})`);
-    }
-    await existing.show();
-    await existing.setFocus();
-  } else {
-    const url = target
-      ? `/?settings=true&settingsTarget=${encodeURIComponent(JSON.stringify(target))}`
-      : "/?settings=true";
-
-    const mainPos = await getCurrentWindow().outerPosition();
-    const mainSize = await getCurrentWindow().outerSize();
-    const dpr = window.devicePixelRatio || 1;
-    const logX = Math.round(mainPos.x / dpr + (mainSize.width / dpr - 720) / 2);
-    const logY = Math.round(mainPos.y / dpr + (mainSize.height / dpr - 520) / 2);
-
-    const win = new WebviewWindow("settings", {
-      title: "Settings - Aurora",
-      url,
-      width: 720,
-      height: 520,
-      minWidth: 670,
-      minHeight: 400,
-      resizable: true,
-      decorations: false,
-      x: logX,
-      y: logY,
-      visible: false,
-    });
-
-    win.once('tauri://created', async () => {
-      try {
-        await win.show();
-        await win.setFocus();
-      } catch {}
-    });
+  if (await focusWindow(LABEL)) {
+    if (target) await emitTo(LABEL, SHOW_SETTING_EVENT, target);
+    return;
   }
+
+  const query = new URLSearchParams({ settings: "true" });
+  if (target) {
+    query.set("section", target.section);
+    query.set("sub", target.sub);
+    if (target.element) query.set("element", target.element);
+  }
+  await openChildWindow(LABEL, {
+    title: "Settings - Aurora",
+    url: `/?${query}`,
+    width: 720,
+    height: 520,
+    minWidth: 670,
+    minHeight: 400,
+  });
 }

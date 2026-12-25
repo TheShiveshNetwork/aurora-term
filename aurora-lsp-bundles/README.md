@@ -17,7 +17,6 @@ or guesses GitHub asset names on the user's machine.
 aurora-lsp-bundles (this repo)
   ├── scripts/registry.mjs   single source of truth: 32 languages → version + ecosystem
   ├── scripts/build.mjs      builds every (language × platform) tarball, writes manifest.json, publishes rolling release
-  ├── scripts/check-updates.mjs  weekly bot that opens one version-bump PR per language
   └── manifest.json          regenerated artifact (also published as a release asset)
 
 aurora (app)
@@ -45,7 +44,6 @@ manifest validation.
 ```bash
 GITHUB_TOKEN=ghp_xxx node scripts/build.mjs        # writes manifest.json + publishes rolling release
 SKIP_UPLOAD=1 node scripts/build.mjs              # build + write manifest only, no upload
-node scripts/check-updates.mjs                    # open version-bump PRs
 ```
 
 ## Notes / deviations from a naive "bundle everything" plan

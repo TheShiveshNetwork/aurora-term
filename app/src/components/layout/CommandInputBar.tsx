@@ -1,156 +1,74 @@
-import { type SubmitEvent, useState } from "react";
-import { Plus, RefreshCw, FolderOpen, Square, Mic, X, ArrowUp } from "lucide-react";
-
-import { GhostInput } from "../terminal/GhostInput";
-import type { InputMode } from "../../lib/nlClassifier";
-import { closeAllPopups } from "../../lib/popups";
+import { ArrowUp, FolderOpen, Mic, Plus, Square, X } from "lucide-react";
+import { type MouseEvent, type ReactNode, type SubmitEvent, useState } from "react";
+import type { Tab } from "@aurora/types";
+import { useAttachedFiles } from "../../hooks/useAttachedFiles";
+import { useCommandBar } from "../../hooks/useCommandBar";
 import { useVoiceInput } from "../../hooks/useVoiceInput";
-import { system } from "../../lib/ipc";
+import { baseName } from "../../lib/paths";
+import { closeAllPopups } from "../../lib/popups";
+import { interruptCommand } from "../../lib/terminal/commands";
+import { useAppShellStore } from "../../stores/useAppShellStore";
+import { GhostInput } from "../terminal/GhostInput";
 
-type Variant = "command" | "prompt";
+/** The only thing that can be sent while the agent works. */
+const SIDE_QUESTION = /^\s*\/btw\b/i;
 
-export interface AttachedFile {
-  name: string;
-  path: string;
-  content: string;
+function openContextMenu(event: MouseEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+  closeAllPopups();
+  useAppShellStore.getState().setContextMenu({ x: event.clientX, y: event.clientY, source: "input" });
 }
 
-interface CommandInputBarProps {
-  sessionId: string | null;
-  cwd: string;
-  isLoading: boolean;
-  isCommandRunning: boolean;
-  isAiRunning: boolean;
-  value: string;
-  history: string[];
-  hideCwdBreadcrumb?: boolean;
-  onChange: (value: string | ((previous: string) => string)) => void;
-  onSubmit: (event: SubmitEvent<HTMLFormElement>, attachedFiles: AttachedFile[], forceAi?: boolean) => void;
-  onStopCommand?: () => void;
-  onStopAi?: () => void;
-  onOpenAiBar?: () => void;
-  variant?: Variant;
-  inputMode?: InputMode;
-}
-
-export function CommandInputBar({
-  sessionId,
-  cwd,
-  isLoading,
-  isCommandRunning,
-  isAiRunning,
-  value,
-  history,
-  hideCwdBreadcrumb = false,
-  onChange,
-  onSubmit,
-  onStopCommand,
-  onStopAi,
-  onOpenAiBar,
-  variant = "command",
-  inputMode = "unknown",
-}: CommandInputBarProps) {
-  const isPrompt = variant === "prompt";
-
-  const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
+/** Takes commands and prompts below a terminal, and only prompts for the agent below a file. */
+export function CommandInputBar({ tab }: { tab: Tab }) {
+  const bar = useCommandBar(tab);
+  const attachments = useAttachedFiles();
   const [slashOpen, setSlashOpen] = useState(false);
-
   const { isListening, toggleListening } = useVoiceInput({
-    onTranscript: (text) => onChange(text),
-    getCurrentValue: () => value,
+    onTranscript: bar.setValue,
+    getCurrentValue: () => bar.value,
   });
+  const isPrompt = tab.type !== "terminal";
 
-  const handleAttachFile = async () => {
-    try {
-      const filePath = await system.selectFile();
-      if (!filePath) return;
-
-      const name = filePath.split(/[/\\]/).pop() || filePath;
-      const content = await system.readFileContent(filePath);
-
-      setAttachedFiles((prev) => {
-        if (prev.some((f) => f.path === filePath)) return prev;
-        return [...prev, { name, path: filePath, content }];
-      });
-    } catch (err) {
-      console.error("Failed to attach file:", err);
-    }
+  const submit = async (toAgent: boolean) => {
+    if (bar.isAgentRunning && !SIDE_QUESTION.test(bar.value)) return;
+    const { files } = attachments;
+    attachments.clear();
+    if (!(await bar.submit(files, toAgent))) attachments.restore(files);
   };
-
-  const handleFormSubmit = (e: SubmitEvent<HTMLFormElement>, forceAi = false) => {
-    e.preventDefault();
-    // While the AI is producing a response the send button becomes a stop
-    // button — pressing Enter must behave the same way and not submit either.
-    // (A plain terminal command running does NOT block submission: it routes
-    // to AI instead, never to the shell.)
-    if (isAiRunning) return;
-    onSubmit(e, attachedFiles, forceAi);
-    setAttachedFiles([]);
-  };
-
-  if (!sessionId && !isPrompt) return null;
 
   return (
     <div
       className={isPrompt ? "absolute bottom-3 left-3 right-3 z-20" : "px-3 pb-3 w-full"}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        closeAllPopups();
-        window.dispatchEvent(new CustomEvent("show-context-menu", { detail: { x: event.clientX, y: event.clientY, source: "input" } }));
-      }}
+      onContextMenu={openContextMenu}
     >
       <div
-        className={`warp-input-glow flex flex-col transition-none overflow-hidden rounded-md ${isPrompt ? "backdrop-blur-xl" : ""}`}
-        style={{
-          background: isPrompt ? "rgba(10,13,20,0.65)" : "rgb(23, 26, 33)",
-          border: "1px solid rgba(255,255,255,0.10)",
-          borderTop: slashOpen ? "1px solid rgba(255,255,255,0)" : "1px solid rgba(255,255,255,0.10)",
-          borderRadius: slashOpen ? "0 0 10px 10px" : "10px",
-          boxShadow: isPrompt ? "0 8px 12px rgba(0,0,0,0.25)" : "0 4px 24px rgba(0,0,0,0.15)",
-        }}
+        className={`warp-input-glow flex flex-col transition-none overflow-hidden border border-white/10 ${
+          isPrompt
+            ? "backdrop-blur-xl bg-[rgba(10,13,20,0.65)] shadow-[0_8px_12px_rgba(0,0,0,0.25)]"
+            : "bg-[rgb(23,26,33)] shadow-[0_4px_24px_rgba(0,0,0,0.15)]"
+        } ${slashOpen ? "border-t-transparent rounded-b-[10px]" : "rounded-[10px]"}`}
       >
-        {/* CWD breadcrumb */}
-        {!isPrompt && !hideCwdBreadcrumb && (
-          <div
-            className="flex items-center justify-between px-4 py-1.5 select-none"
-            style={{
-              borderBottom: "1px solid rgba(255,255,255,0.05)",
-              minHeight: "28px",
-            }}
-          >
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              {isLoading ? (
-                <span className="flex items-center gap-1.5 text-[10px]" style={{ color: "#4F8CFF" }}>
-                  <RefreshCw size={10} className="animate-spin shrink-0" />
-                </span>
-              ) : (
-                <span className="flex items-center gap-1.5 text-[10px] truncate" style={{ color: "rgba(232,234,240,0.3)" }}>
-                  <FolderOpen size={10} className="shrink-0" />
-                  {cwd}
-                </span>
-              )}
-            </div>
+        {!isPrompt && (
+          <div className="flex items-center gap-1.5 px-4 py-1.5 min-h-7 select-none border-b border-white/5 text-[10px] text-[rgba(232,234,240,0.3)]">
+            <FolderOpen size={10} className="shrink-0" />
+            <span className="truncate">{baseName(bar.cwd)}</span>
           </div>
         )}
 
-        {/* Attached Files List */}
-        {attachedFiles.length > 0 && (
+        {attachments.files.length > 0 && (
           <div className="flex flex-wrap gap-2 px-4 pt-2">
-            {attachedFiles.map((file, idx) => (
+            {attachments.files.map((file, index) => (
               <div
-                key={idx}
-                className="flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-[10px]"
-                style={{
-                  background: "rgba(255,255,255,0.03)",
-                  border: "1px solid rgba(255,255,255,0.08)",
-                  color: "rgba(232,234,240,0.85)"
-                }}
+                key={file.path}
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-[10px] bg-white/[0.03] border border-white/[0.08] text-[rgba(232,234,240,0.85)]"
               >
                 <span className="truncate max-w-[150px] font-sans">{file.name}</span>
                 <button
                   type="button"
-                  onClick={() => setAttachedFiles(prev => prev.filter((_, i) => i !== idx))}
+                  onClick={() => attachments.remove(index)}
+                  aria-label={`Remove ${file.name}`}
                   className="text-white/40 hover:text-white/80 cursor-pointer transition-colors"
                 >
                   <X size={10} />
@@ -160,61 +78,55 @@ export function CommandInputBar({
           </div>
         )}
 
-        {/* Body */}
         <div className="flex items-start">
           <GhostInput
-            sessionId={sessionId}
-            value={value}
-            onChange={onChange}
-            onSubmit={handleFormSubmit}
-            history={history}
+            sessionId={tab.id}
+            value={bar.value}
+            onChange={bar.setValue}
+            onSubmit={(event: SubmitEvent) => {
+              event.preventDefault();
+              void submit(false);
+            }}
+            history={bar.history}
+            cwd={bar.cwd}
             placeholder="Type a command or describe a goal…"
             className="flex-1"
-            inputMode={inputMode}
-            variant={variant}
+            variant={isPrompt ? "prompt" : "command"}
             onSlashOpenChange={setSlashOpen}
           />
           <div className="flex items-center gap-1.5 pr-3 py-3 self-end">
-            <IconButton onClick={handleAttachFile} title="Attach File">
+            <BarButton onClick={attachments.pick} title="Attach File">
               <Plus size={14} />
-            </IconButton>
-            <IconButton
+            </BarButton>
+            <BarButton
               onClick={toggleListening}
               title={isListening ? "Listening... Click to stop" : "Voice Input"}
               active={isListening}
             >
-              {!isListening ?
-                <Mic size={14} />
-                : <X size={14} />}
-            </IconButton>
-            {/* Red stop — only while a command is executing on the terminal.
-                Stops the command itself, independent of any AI run. */}
-            {isCommandRunning && !isPrompt && (
+              {isListening ? <X size={14} /> : <Mic size={14} />}
+            </BarButton>
+            {bar.isCommandRunning && (
               <button
                 type="button"
-                onClick={() => onStopCommand?.()}
+                onClick={() => interruptCommand(tab.id)}
                 title="Stop Command"
-                className="flex items-center justify-center w-8 h-8 bg-red-500/70 border-none rounded-sm cursor-pointer shrink-0 transition-all duration-150 hover:bg-red-500/90"
+                className="flex items-center justify-center w-8 h-8 bg-red-500/70 rounded-sm cursor-pointer shrink-0 transition-all duration-150 hover:bg-red-500/90"
               >
                 <Square size={14} className="text-white" />
               </button>
             )}
             <button
-              onClick={(e) => {
-                if (isAiRunning) {
-                  e.preventDefault();
-                  onStopAi?.();
-                  return;
-                }
-                handleFormSubmit(e as any, !isPrompt);
-              }}
-              disabled={!isAiRunning && !value.trim() && attachedFiles.length === 0}
-              className="flex items-center justify-center w-8 h-8 bg-[#4553d4] border-none rounded-sm cursor-pointer shrink-0 transition-all duration-150 hover:bg-[#5f6df0] disabled:opacity-50 disabled:cursor-not-allowed"
-              title={isAiRunning ? "Stop AI Response" : isPrompt ? "Send Prompt" : "Send to AI"}
+              type="button"
+              onClick={() => (bar.isAgentRunning ? bar.stopAgent() : void submit(true))}
+              disabled={!bar.isAgentRunning && !bar.value.trim() && attachments.files.length === 0}
+              className="flex items-center justify-center w-8 h-8 bg-[#4553d4] rounded-sm cursor-pointer shrink-0 transition-all duration-150 hover:bg-[#5f6df0] disabled:opacity-50 disabled:cursor-not-allowed"
+              title={bar.isAgentRunning ? "Stop AI Response" : isPrompt ? "Send Prompt" : "Send to AI"}
             >
-              {isAiRunning
-                ? <Square size={14} className="text-white" />
-                : <ArrowUp size={14} className="text-white" />}
+              {bar.isAgentRunning ? (
+                <Square size={14} className="text-white" />
+              ) : (
+                <ArrowUp size={14} className="text-white" />
+              )}
             </button>
           </div>
         </div>
@@ -223,46 +135,22 @@ export function CommandInputBar({
   );
 }
 
-function IconButton({
-  children,
-  onClick,
-  title,
-  className = "",
-  active = false,
-}: {
-  children: React.ReactNode;
-  onClick?: () => void;
-  title?: string;
-  className?: string;
+interface BarButtonProps {
+  children: ReactNode;
+  onClick: () => void;
+  title: string;
   active?: boolean;
-}) {
+}
+
+function BarButton({ children, onClick, title, active = false }: BarButtonProps) {
   return (
     <button
       type="button"
       onClick={onClick}
       title={title}
-      className={`w-8 h-8 flex items-center justify-center rounded-sm transition-all cursor-pointer ${className}`}
-      style={{
-        color: active ? "#4F8CFF" : "rgba(232,234,240,0.35)",
-        background: active ? "#4f8dff18" : "transparent",
-        border: active ? "1px solid #4F8CFF" : "none",
-      }}
-      onMouseEnter={(e) => {
-        if (!active) {
-          e.currentTarget.style.background = "#4f8dff2f";
-          e.currentTarget.style.color = "#4F8CFF";
-        } else {
-          e.currentTarget.style.background = "#4f8dff2f";
-        }
-      }}
-      onMouseLeave={(e) => {
-        if (!active) {
-          e.currentTarget.style.background = "transparent";
-          e.currentTarget.style.color = "rgba(232,234,240,0.35)";
-        } else {
-          e.currentTarget.style.background = "#4f8dff2f";
-        }
-      }}
+      className={`w-8 h-8 flex items-center justify-center rounded-sm transition-all cursor-pointer hover:bg-[#4f8dff2f] hover:text-[#4F8CFF] ${
+        active ? "text-[#4F8CFF] bg-[#4f8dff18] border border-[#4F8CFF]" : "text-[rgba(232,234,240,0.35)]"
+      }`}
     >
       {children}
     </button>

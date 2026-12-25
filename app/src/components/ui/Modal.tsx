@@ -24,13 +24,13 @@ export function Modal({
   dismissible = true,
 }: ModalProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
-  const innerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape" && dismissible) onClose();
-      if (e.key === "Enter" && onConfirm) {
+      // Enter on a button, such as the one to cancel, presses that button.
+      if (e.key === "Enter" && onConfirm && !(e.target instanceof HTMLButtonElement)) {
         e.preventDefault();
         onConfirm();
       }
@@ -55,7 +55,6 @@ export function Modal({
       }
     >
       <div
-        ref={innerRef}
         className="rounded-xl shadow-2xl border"
         style={{
           width,
